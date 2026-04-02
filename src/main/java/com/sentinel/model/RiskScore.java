@@ -17,6 +17,7 @@ import java.util.Map;
  */
 public record RiskScore(
         String userId,
+        String department,
         double score,
         Map<String, Double> signalContributions,
         boolean terminationPending
@@ -28,8 +29,8 @@ public record RiskScore(
     @Override
     public String toString() {
         return String.format(
-                "RiskScore[user=%s, score=%.3f, terminationPending=%b, signals=%s]",
-                userId, score, terminationPending, signalContributions
+                "RiskScore[user=%s, dept=%s, score=%.3f, terminationPending=%b, signals=%s]",
+                userId, department, score, terminationPending, signalContributions
         );
     }
 }

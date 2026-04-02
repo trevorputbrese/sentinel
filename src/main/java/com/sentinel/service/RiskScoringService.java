@@ -92,33 +92,42 @@ public class RiskScoringService {
     private RiskScore scoreFromObservation(ThreatObservation obs) {
         Map<String, Double> contributions = new LinkedHashMap<>();
 
-        // Signal 1 — Exfiltration: files burned to USB/optical media
-        boolean filesBurned = obs.totalFilesBurned() > props.thresholds().filesBurnedCount();
-        contributions.put("filesBurned",
-                filesBurned ? props.weights().filesBurned() : 0.0);
+        // Signal 1 — Exfiltration: proportional ramp from 0 → full weight over 0..2×threshold.
+        // At the threshold count the signal is halfway; at 2× it reaches the full weight.
+        // This ensures users who burned 1 file score lower than users who burned 20.
+        int fileThreshold = props.thresholds().filesBurnedCount();
+        double fileRatio = fileThreshold > 0
+                ? Math.min(1.0, (double) obs.totalFilesBurned() / (fileThreshold * 2.0))
+                : (obs.totalFilesBurned() > 0 ? 1.0 : 0.0);
+        contributions.put("filesBurned", fileRatio * props.weights().filesBurned());
 
-        // Signal 2 — After-hours physical access
-        boolean afterHours = obs.lateExitFlag() || obs.entryDuringWeekend();
-        contributions.put("afterHoursAccess",
-                afterHours ? props.weights().afterHoursAccess() : 0.0);
+        // Signal 2 — After-hours physical access: two independent sub-signals.
+        // Late exit contributes 60 % of the signal weight; weekend entry contributes 40 %.
+        // Both flags firing yields the full signal weight; either alone yields a partial score.
+        double afterScore = (obs.lateExitFlag() ? 0.6 : 0.0)
+                          + (obs.entryDuringWeekend() ? 0.4 : 0.0);
+        contributions.put("afterHoursAccess", afterScore * props.weights().afterHoursAccess());
 
-        // Signal 3 — Travel to hostile country while abroad
-        boolean travelRisk = obs.isAbroad()
-                && obs.hostilityCountryLevel() >= props.thresholds().hostilityLevelMin();
-        contributions.put("travelRisk",
-                travelRisk ? props.weights().travelRisk() : 0.0);
+        // Signal 3 — Travel to hostile country: proportional to the hostility level (0–3 range).
+        // Minimum hostility threshold still applies; above it the score scales linearly to 1.0.
+        double travelScore = 0.0;
+        if (obs.isAbroad() && obs.hostilityCountryLevel() >= props.thresholds().hostilityLevelMin()) {
+            travelScore = Math.min(1.0, obs.hostilityCountryLevel() / 3.0);
+        }
+        contributions.put("travelRisk", travelScore * props.weights().travelRisk());
 
-        // Signal 4 — Personal adjudication risk factors
-        boolean personalRisk = obs.hasCriminalRecord() || obs.hasForeignCitizenship();
-        contributions.put("personalRiskFlag",
-                personalRisk ? props.weights().personalRiskFlag() : 0.0);
+        // Signal 4 — Personal adjudication risk factors: two independent sub-signals.
+        // Criminal record contributes 60 % of the signal weight; foreign citizenship 40 %.
+        double personalScore = (obs.hasCriminalRecord() ? 0.6 : 0.0)
+                             + (obs.hasForeignCitizenship() ? 0.4 : 0.0);
+        contributions.put("personalRiskFlag", personalScore * props.weights().personalRiskFlag());
 
         double raw = contributions.values().stream().mapToDouble(Double::doubleValue).sum();
         double score = Math.min(1.0, Math.max(0.0, raw));
 
-        // terminationPending is not present in the pre-aggregated dataset schema
         return new RiskScore(
                 String.valueOf(obs.employeeId()),
+                obs.employeeDepartment(),
                 score,
                 Collections.unmodifiableMap(contributions),
                 false
@@ -132,6 +141,6 @@ public class RiskScoringService {
                 "travelRisk", 0.0,
                 "personalRiskFlag", 0.0
         );
-        return new RiskScore(userId, 0.0, empty, false);
+        return new RiskScore(userId, "", 0.0, empty, false);
     }
 }

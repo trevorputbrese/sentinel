@@ -98,12 +98,19 @@ public class InvestigativeAgent {
         List<String> steps = new ArrayList<>();
         InvestigativeTools tools = new InvestigativeTools(steps, observationService, riskScoringService);
 
-        String conclusion = chatClient.prompt()
-                .system(SYSTEM_PROMPT)
-                .user(prompt)
-                .tools(tools)
-                .call()
-                .content();
+        String conclusion;
+        try {
+            conclusion = chatClient.prompt()
+                    .system(SYSTEM_PROMPT)
+                    .user(prompt)
+                    .tools(tools)
+                    .call()
+                    .content();
+        } catch (Exception ex) {
+            log.warn("LLM endpoint unavailable ({}), running rule-based fallback", ex.getMessage());
+            String userId = extractUserIdFallback(prompt);
+            conclusion = runRuleBasedAssessment(userId, tools);
+        }
 
         String userId = tools.investigatedUserId != null
                 ? tools.investigatedUserId
@@ -120,9 +127,45 @@ public class InvestigativeAgent {
         return report;
     }
 
+    /**
+     * Fallback when the LLM endpoint is unreachable. Calls every tool in protocol
+     * order to populate the reasoning steps, then synthesises a conclusion from the
+     * computed Rs score without requiring an LLM response.
+     */
+    private String runRuleBasedAssessment(String userId, InvestigativeTools tools) {
+        tools.getEmployeeProfile(userId);
+        tools.getExfiltrationIndicators(userId);
+        tools.getAccessPatterns(userId);
+        tools.getTravelRisk(userId);
+        tools.getPersonalRiskFactors(userId);
+        tools.calculateRiskScore(userId);
+
+        double score = tools.calculatedRiskScore;
+        String tier   = score > 0.6 ? "HIGH" : score > 0.3 ? "MEDIUM" : "LOW";
+        String action = score > 0.6
+                ? "Escalate to CISO and open a formal insider threat case."
+                : score > 0.3
+                ? "Increase monitoring cadence and schedule a supervisory review within 5 business days."
+                : "No immediate action required. Continue routine monitoring per policy.";
+
+        return String.format(
+                "Rule-based assessment (Private AI endpoint offline — Phase 1 mode).\n\n"
+                + "Risk classification: %s  |  Rs = %.0f / 100\n\n"
+                + "Signal data has been collected across all six investigation categories "
+                + "(profile, exfiltration, access, travel, personal risk, score). "
+                + "Active signals contributed to the weighted Rs formula as configured "
+                + "in application.yml.\n\n"
+                + "Recommended action: %s",
+                tier, score * 100, action
+        );
+    }
+
     private String extractUserIdFallback(String prompt) {
+        // Require the captured token to start with a digit — prevents keywords like
+        // "user" or "employee" from being captured when they follow another keyword
+        // (e.g. "Investigate user 42" must yield "42", not "user").
         Matcher m = Pattern.compile(
-                "(?:investigate|analyze|analyse|report on|employee|user)\\s+(\\S+)",
+                "(?:investigate|analyze|analyse|report on|employee|user|id)\\s+(\\d+\\S*)",
                 Pattern.CASE_INSENSITIVE
         ).matcher(prompt);
         return m.find() ? m.group(1) : "unknown";

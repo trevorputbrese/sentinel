@@ -1,17 +1,14 @@
 /**
- * SovereigntyPulse — confirms all LLM inferencing is running on the local
- * VCF 9 Private AI cluster (EO 14110 compliance indicator).
+ * SovereigntyPulse — confirms all LLM inferencing runs on the local
+ * VCF 9 Private AI cluster. Displayed as a small status pill in the header.
  *
- * Polls GET /api/health/sovereignty every 30 seconds. Renders a pulsing
- * green dot + endpoint URL when sovereign, red dot when non-sovereign or
- * unreachable, and a dimmed dot while the initial check is in flight.
+ * Polls GET /api/health/sovereignty every 30 seconds.
  */
 function SovereigntyPulse() {
   const [state, setState] = React.useState({
-    sovereign: null,     // null = checking, true = ok, false = violation
+    sovereign: null,   // null = checking, true = ok, false = violation
     llmEndpoint: '',
     model: '',
-    checkedAt: null,
   });
 
   React.useEffect(() => {
@@ -25,7 +22,6 @@ function SovereigntyPulse() {
           sovereign:   data.sovereign,
           llmEndpoint: data.llmEndpoint || '',
           model:       data.model || '',
-          checkedAt:   data.checkedAt || null,
         }))
         .catch(() => setState(s => ({ ...s, sovereign: false, llmEndpoint: 'UNREACHABLE' })));
     }
@@ -36,23 +32,25 @@ function SovereigntyPulse() {
   }, []);
 
   const tierClass =
-    state.sovereign === null  ? ''              :
-    state.sovereign           ? 'sovereign'     : 'non-sovereign';
+    state.sovereign === null ? '' :
+    state.sovereign          ? 'sovereign' : 'non-sovereign';
 
   const label =
-    state.sovereign === null  ? 'CHECKING…'                                       :
-    state.sovereign           ? `SOVEREIGN  ·  ${state.llmEndpoint}`              :
-                                `⚠ NON-SOVEREIGN  ·  ${state.llmEndpoint}`;
+    state.sovereign === null ? 'Checking…' :
+    state.sovereign          ? 'SOVEREIGN'  : '⚠ NON-SOVEREIGN';
+
+  const tooltip =
+    state.sovereign === null ? 'Checking LLM sovereignty status…' :
+    state.sovereign
+      ? `Local endpoint: ${state.llmEndpoint}${state.model ? ' · ' + state.model : ''}`
+      : `Non-sovereign endpoint detected: ${state.llmEndpoint}`;
 
   return (
-    <div className={`sovereignty-pulse ${tierClass}`} title={
-      state.model ? `Model: ${state.model}` : 'Sovereignty status'
-    }>
+    <div className={`sovereignty-pulse ${tierClass}`} title={tooltip}>
       <span className="pulse-dot" />
       <span>{label}</span>
     </div>
   );
 }
 
-// Expose globally so App.jsx can reference it after Babel evaluation
 window.SovereigntyPulse = SovereigntyPulse;

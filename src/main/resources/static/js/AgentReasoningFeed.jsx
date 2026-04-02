@@ -1,14 +1,14 @@
 /**
- * AgentReasoningFeed — terminal-style live feed of the Spring AI agent's
- * tool-calling thought process for a selected user.
+ * AgentReasoningFeed — Investigation Panel showing the Spring AI agent's
+ * reasoning steps as a clean numbered list.
  *
  * Connects to GET /api/agent/reasoning-stream?userId={userId} via SSE.
- * Handles three event types from the backend:
- *   - "reasoning-step"         → appends one line to the log
- *   - "investigation-complete" → shows conclusion panel, closes stream
- *   - "error"                  → shows error state, closes stream
+ * Event types handled:
+ *   - "reasoning-step"         → appends a numbered step to the list
+ *   - "investigation-complete" → shows conclusion card, closes stream
+ *   - "error"                  → shows error step, closes stream
  *
- * Re-connects (resets state) whenever the userId prop changes.
+ * Re-connects whenever the userId prop changes.
  */
 function AgentReasoningFeed({ userId }) {
   const [steps,      setSteps]      = React.useState([]);
@@ -16,14 +16,14 @@ function AgentReasoningFeed({ userId }) {
   const [conclusion, setConclusion] = React.useState(null);
   const [finalScore, setFinalScore] = React.useState(null);
   const [streamErr,  setStreamErr]  = React.useState(null);
-  const logRef = React.useRef(null);
+  const stepsEndRef = React.useRef(null);
 
   // Auto-scroll to latest step
   React.useEffect(() => {
-    if (logRef.current) {
-      logRef.current.scrollTop = logRef.current.scrollHeight;
+    if (stepsEndRef.current) {
+      stepsEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [steps]);
+  }, [steps, active]);
 
   // Connect / reconnect whenever userId changes
   React.useEffect(() => {
@@ -62,7 +62,6 @@ function AgentReasoningFeed({ userId }) {
       es.close();
     });
 
-    // Catch network-level SSE failure (EventSource onerror)
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED) {
         setActive(false);
@@ -72,78 +71,128 @@ function AgentReasoningFeed({ userId }) {
     return () => es.close();
   }, [userId]);
 
-  // ── Render: no user selected ────────────────────────────────────────────────
+  // ── Empty state ──
   if (!userId) {
     return (
-      <div className="reasoning-feed empty">
-        <div className="feed-empty-message">
-          SELECT A USER FROM THE HEATMAP<br />TO BEGIN INVESTIGATION
+      <div className="investigation-panel panel-empty">
+        <div className="inv-empty-state">
+          <span className="inv-empty-icon">🔍</span>
+          <div className="inv-empty-title">No Investigation Active</div>
+          <div className="inv-empty-body">
+            Click <strong>Investigate</strong> on any user in the table
+            to run an AI-powered threat assessment.
+          </div>
         </div>
       </div>
     );
   }
 
-  // ── Render: active / complete ───────────────────────────────────────────────
+  const statusClass  = active      ? 'status-active'   :
+                       streamErr   ? 'status-error'     : 'status-complete';
+  const statusLabel  = active      ? 'Investigating…'  :
+                       streamErr   ? 'Error'            : 'Complete';
+
+  const tier         = finalScore !== null ? riskTierInv(finalScore) : null;
+
   return (
-    <div className="reasoning-feed">
-      <div className="feed-header">
-        <span className="feed-title">AGENT REASONING FEED</span>
-        <span className="feed-user">SUBJECT: {userId}</span>
-        {active && (
-          <span className="feed-status active">● INVESTIGATING</span>
-        )}
-        {!active && conclusion && (
-          <span className="feed-status complete">■ COMPLETE</span>
-        )}
-        {streamErr && (
-          <span className="feed-status" style={{ color: 'var(--red)', borderColor: 'var(--red-dim)' }}>
-            ✕ ERROR
-          </span>
-        )}
+    <div className="investigation-panel">
+      {/* Panel header */}
+      <div className="inv-header">
+        <div className="inv-header-left">
+          <div className="inv-title">Investigation Report</div>
+          <div className="inv-subject-row">
+            <span className="inv-subject-label">Subject:</span>
+            <span className="inv-subject-id">{userId}</span>
+            {finalScore !== null && (
+              <span className={`risk-badge badge-${tier}`}>
+                <span className="badge-dot" />
+                {tierLabelInv(finalScore)}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className={`inv-status ${statusClass}`}>
+          <span className="inv-status-dot" />
+          {statusLabel}
+        </div>
       </div>
 
-      <div className="feed-log" ref={logRef}>
-        {steps.map((step, i) => (
-          <div key={i} className="log-line">
-            <span className="log-prefix">&gt;</span>
-            <span className="log-text">{step}</span>
-          </div>
-        ))}
+      {/* Step list */}
+      <div className="inv-steps-wrap">
+        <div className="steps-list">
+          {steps.map((step, i) => (
+            <div key={i} className="step-item">
+              <div className="step-track">
+                <div className="step-circle">{i + 1}</div>
+              </div>
+              <div className="step-body">
+                <p className="step-text">{step}</p>
+              </div>
+            </div>
+          ))}
 
-        {active && (
-          <div className="log-line">
-            <span className="log-prefix">&gt;</span>
-            <span className="cursor-blink">█</span>
-          </div>
-        )}
-
-        {streamErr && (
-          <div className="log-line">
-            <span className="log-prefix" style={{ color: 'var(--red)' }}>✕</span>
-            <span className="log-text"  style={{ color: 'var(--red)' }}>{streamErr}</span>
-          </div>
-        )}
-      </div>
-
-      {conclusion && (
-        <div className="feed-conclusion">
-          <div className="conclusion-header">ASSESSMENT</div>
-          {finalScore !== null && (
-            <div className="conclusion-score" style={{ color: scoreColor(finalScore) }}>
-              RISK SCORE: {(finalScore * 100).toFixed(1)}
+          {/* Spinner step while active */}
+          {active && (
+            <div className="step-item">
+              <div className="step-track">
+                <div className="step-spinner-circle">
+                  <div className="spinner" />
+                </div>
+              </div>
+              <div className="step-body">
+                <p className="step-thinking">Analyzing…</p>
+              </div>
             </div>
           )}
-          <div className="conclusion-text">{conclusion}</div>
+
+          {/* Error step */}
+          {streamErr && (
+            <div className="step-item step-error">
+              <div className="step-track">
+                <div className="step-circle" style={{ background: 'var(--risk-high)' }}>✕</div>
+              </div>
+              <div className="step-body">
+                <p className="step-text" style={{ color: 'var(--risk-high)' }}>{streamErr}</p>
+              </div>
+            </div>
+          )}
+
+          <div ref={stepsEndRef} />
+        </div>
+      </div>
+
+      {/* Conclusion card */}
+      {conclusion && (
+        <div className="inv-conclusion">
+          <div className="conclusion-label">Assessment</div>
+          {finalScore !== null && (
+            <div className="conclusion-score-row">
+              <span className={`conclusion-score-value score-${tier}`}>
+                {Math.round(finalScore * 100)}
+              </span>
+              <span className={`risk-badge badge-${tier}`}>
+                <span className="badge-dot" />
+                {tierLabelInv(finalScore)} Risk
+              </span>
+            </div>
+          )}
+          <div className="conclusion-body">{conclusion}</div>
         </div>
       )}
     </div>
   );
 }
 
-function scoreColor(score) {
-  if (score > 0.6) return 'var(--red)';
-  if (score > 0.3) return 'var(--yellow)';
-  return 'var(--terminal-green)';
+function riskTierInv(score) {
+  if (score > 0.6) return 'high';
+  if (score > 0.3) return 'med';
+  return 'low';
+}
+
+function tierLabelInv(score) {
+  if (score > 0.6) return 'High';
+  if (score > 0.3) return 'Med';
+  return 'Low';
 }
 
 window.AgentReasoningFeed = AgentReasoningFeed;
