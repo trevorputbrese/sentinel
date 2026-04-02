@@ -1,8 +1,21 @@
+# Phase 1: CSV-based deployment — marketplace services deferred to Phase 2
+#
+# Phase 1 scope:
+#   - Spring Boot app with Kaggle CSV files bundled in the JAR (classpath:data/)
+#   - No Greenplum, MySQL, or S3/object store bindings
+#   - VCF 9 Private AI LLM endpoint not yet wired; agent calls will return
+#     503 until Phase 2 provisions the GPU node
+#
+# Phase 2 checklist (uncomment when services are provisioned):
+#   [ ] sentinel-greenplum  — Tanzu Data Intelligence / Greenplum service instance
+#   [ ] sentinel-mysql      — HR source (PXF federated query target)
+#   [ ] sentinel-s3         — S3/Parquet network-log store
+#   [ ] VCF_AI_BASE_URL env var — point to provisioned VCF 9 Private AI GPU endpoint
 ---
 applications:
   - name: sentinel
     memory: 1G
-    disk_quota: 512M
+    disk_quota: 768M    # 512 MB base + headroom for bundled CSV dataset files
     instances: 1
     buildpacks:
       - java_buildpack_offline
@@ -14,17 +27,24 @@ applications:
       JBP_CONFIG_OPEN_JDK_JRE: '{ jre: { version: 21.+ } }'
       SPRING_PROFILES_ACTIVE: cloud
 
-      # VCF 9 Private AI — override at deploy time or bind via service
-      VCF_AI_BASE_URL: http://vcf-private-ai.local:11434
-      VCF_AI_CHAT_MODEL: mistral
-      VCF_AI_EMBED_MODEL: nomic-embed-text
+      # ── Phase 2 — VCF 9 Private AI ─────────────────────────────────────────
+      # Uncomment and set when the VCF 9 GPU node is provisioned.
+      # VCF_AI_BASE_URL: http://vcf-private-ai.local:11434
+      # VCF_AI_CHAT_MODEL: mistral
+      # VCF_AI_EMBED_MODEL: nomic-embed-text
 
-      # Greenplum — prefer binding via service tile; these are fallback envvars
-      GREENPLUM_HOST: greenplum.service.internal
-      GREENPLUM_PORT: "5432"
-      GREENPLUM_DB: sentinel
-      GREENPLUM_USER: sentinel_user
-      # GREENPLUM_PASSWORD: set via cf set-env or Credhub binding
+      # ── Phase 2 — Greenplum / PXF ──────────────────────────────────────────
+      # Uncomment and set when the Tanzu Data Intelligence tile is provisioned.
+      # Prefer Credhub binding for GREENPLUM_PASSWORD rather than cf set-env.
+      # GREENPLUM_HOST: greenplum.service.internal
+      # GREENPLUM_PORT: "5432"
+      # GREENPLUM_DB: sentinel
+      # GREENPLUM_USER: sentinel_user
+      # GREENPLUM_PASSWORD: (set via cf set-env or Credhub binding)
 
-    services:
-      - sentinel-greenplum   # Tanzu Data Intelligence / Greenplum service instance
+    # ── Phase 2 — marketplace service bindings ────────────────────────────────
+    # Uncomment each service as it is provisioned in the Tanzu marketplace.
+    # services:
+    #   - sentinel-greenplum   # Tanzu Data Intelligence / Greenplum service instance
+    #   - sentinel-mysql       # HR source (PXF external table target)
+    #   - sentinel-s3          # S3/Parquet network-log store

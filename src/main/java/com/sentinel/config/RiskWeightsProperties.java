@@ -2,53 +2,47 @@ package com.sentinel.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-import java.time.LocalTime;
-
 /**
  * Binds the {@code sentinel.risk} block from {@code application.yml} into a typed,
- * immutable configuration record. All agent and scoring logic reads weights and
- * thresholds from here — nothing is hardcoded in service classes.
+ * immutable configuration record. All scoring logic reads weights and thresholds
+ * from here — nothing is hardcoded in service classes.
  *
- * <p>Example YAML structure:
+ * <p>Signals map to columns in {@code ThreatObservation}:
  * <pre>
  * sentinel:
  *   risk:
  *     weights:
- *       usb-activity: 0.30
- *       after-hours-logon: 0.20
- *       ...
+ *       files-burned: 0.30           # total_files_burned > threshold
+ *       after-hours-access: 0.25     # late_exit_flag OR entry_during_weekend
+ *       travel-risk: 0.25            # is_abroad AND hostility_country_level >= min
+ *       personal-risk-flag: 0.20     # has_criminal_record OR has_foreign_citizenship
  *     thresholds:
- *       file-transfer-mb: 100
- *       external-email-ratio: 0.5
- *       after-hours-start: "18:00"
- *       after-hours-end: "06:00"
+ *       files-burned-count: 5
+ *       hostility-level-min: 1
  * </pre>
  */
 @ConfigurationProperties("sentinel.risk")
 public record RiskWeightsProperties(Weights weights, Thresholds thresholds) {
 
     /**
-     * Anomaly signal weights (w_a) and static risk factor weights (w_s) in the
-     * Rs formula: Rs = Σ(w_a · A_i) + (w_s · S_j).
+     * Anomaly signal weights (w_a) and static risk factor weights (w_s).
+     * All four weights should sum to 1.0.
      */
     public record Weights(
-            double usbActivity,
-            double afterHoursLogon,
-            double largeFileTransfer,
-            double highExternalEmailRatio,
-            double staticPipStatus,
-            double staticTerminationPending
+            double filesBurned,         // exfiltration via USB/optical media
+            double afterHoursAccess,    // late exit or weekend building entry
+            double travelRisk,          // abroad in a hostile country
+            double personalRiskFlag     // criminal record or foreign citizenship
     ) {}
 
     /**
-     * Threshold values that determine whether an anomaly signal fires (binary 0/1).
-     * {@code afterHoursStart} and {@code afterHoursEnd} define the after-hours window;
-     * when start is later than end the window wraps midnight (e.g. 18:00–06:00).
+     * Thresholds that determine whether a signal fires (binary 0/1).
+     * {@code filesBurnedCount}: minimum {@code total_files_burned} to trigger the signal.
+     * {@code hostilityLevelMin}: minimum {@code hostility_country_level} (inclusive) to
+     * trigger the travel-risk signal when {@code is_abroad} is also true.
      */
     public record Thresholds(
-            double fileTransferMb,
-            double externalEmailRatio,
-            LocalTime afterHoursStart,
-            LocalTime afterHoursEnd
+            int filesBurnedCount,
+            int hostilityLevelMin
     ) {}
 }

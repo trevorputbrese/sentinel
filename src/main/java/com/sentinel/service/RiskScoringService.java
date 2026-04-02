@@ -1,187 +1,137 @@
 package com.sentinel.service;
 
 import com.sentinel.config.RiskWeightsProperties;
-import com.sentinel.model.*;
+import com.sentinel.model.RiskScore;
+import com.sentinel.model.ThreatObservation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
-import java.time.LocalDate;
-import java.time.LocalTime;
 import java.util.*;
 
 /**
- * Computes the risk score for a given user using the Rs formula:
- * <pre>Rs = Σ(w_a · A_i) + (w_s · S_j)</pre>
+ * Computes risk scores from {@link ThreatObservation} records using the Rs formula:
+ * <pre>Rs = Σ(w_a · A_i)</pre>
  *
- * <h3>Anomaly signals (A_i) — sourced from Kaggle event tables</h3>
+ * <h3>Signals derived from the pre-aggregated dataset</h3>
  * <ul>
- *   <li><b>USB activity</b> — any {@link DeviceEvent.Activity#CONNECT} event</li>
- *   <li><b>After-hours logon</b> — any {@link LogonEvent} outside configured business hours</li>
- *   <li><b>Large file transfer</b> — daily {@link FileEvent} count exceeds
- *       {@link #FILE_EVENT_COUNT_THRESHOLD}. Note: the Kaggle dataset does not include
- *       file sizes in bytes; event count is used as a volume proxy. The
- *       {@code sentinel.risk.thresholds.file-transfer-mb} config value is reserved for
- *       future Bronze Layer feeds that provide byte-level telemetry.</li>
- *   <li><b>High external email ratio</b> — fraction of {@link EmailEvent} recipients
- *       outside {@code sentinel.ingestion.org-domain} exceeds the configured threshold</li>
+ *   <li><b>filesBurned</b> — {@code total_files_burned > sentinel.risk.thresholds.files-burned-count}</li>
+ *   <li><b>afterHoursAccess</b> — {@code late_exit_flag = true OR entry_during_weekend = true}</li>
+ *   <li><b>travelRisk</b> — {@code is_abroad = true AND hostility_country_level >= sentinel.risk.thresholds.hostility-level-min}</li>
+ *   <li><b>personalRiskFlag</b> — {@code has_criminal_record = true OR has_foreign_citizenship = true}</li>
  * </ul>
  *
- * <h3>Static risk factors (S_j) — sourced from LDAP</h3>
- * <ul>
- *   <li><b>Termination pending</b> — {@link LdapEntry#endDate()} is non-null</li>
- *   <li><b>PIP status</b> — not present in the Kaggle LDAP schema; always 0.0 until
- *       the TDI Bronze Layer "Employment Details" feed is wired in</li>
- * </ul>
+ * <p>{@code is_malicious} from the dataset is <em>never</em> read by this class —
+ * it is the ground-truth label and must not influence the score.
  *
- * <p>All weights and thresholds are read from {@code application.yml} via
- * {@link RiskWeightsProperties} — nothing is hardcoded in this class.
+ * <p>All weights and thresholds come from {@link RiskWeightsProperties} bound from
+ * {@code application.yml}; nothing is hardcoded here.
  */
 @Service
 public class RiskScoringService {
 
     private static final Logger log = LoggerFactory.getLogger(RiskScoringService.class);
 
-    /**
-     * Daily file-event count above which the large-file-transfer signal fires.
-     * Used as a volume proxy because the Kaggle dataset does not expose file sizes.
-     */
-    private static final int FILE_EVENT_COUNT_THRESHOLD = 50;
-
-    private final LdapIngestionService ldapService;
-    private final DeviceIngestionService deviceService;
-    private final LogonIngestionService logonService;
-    private final FileIngestionService fileService;
-    private final EmailIngestionService emailService;
+    private final ThreatObservationIngestionService observationService;
     private final RiskWeightsProperties props;
 
-    @Value("${sentinel.ingestion.org-domain:@company.com}")
-    private String orgDomain;
-
-    public RiskScoringService(
-            LdapIngestionService ldapService,
-            DeviceIngestionService deviceService,
-            LogonIngestionService logonService,
-            FileIngestionService fileService,
-            EmailIngestionService emailService,
-            RiskWeightsProperties props) {
-        this.ldapService = ldapService;
-        this.deviceService = deviceService;
-        this.logonService = logonService;
-        this.fileService = fileService;
-        this.emailService = emailService;
+    public RiskScoringService(ThreatObservationIngestionService observationService,
+                              RiskWeightsProperties props) {
+        this.observationService = observationService;
         this.props = props;
     }
 
     /**
-     * Computes the Rs risk score for the given user ID.
+     * Computes the Rs score for a single employee identified by their synthetic row ID.
      *
-     * @param userId the user identifier to score (matched case-insensitively against
-     *               the {@code user} field in event CSVs and {@code employeeName} in LDAP)
-     * @return a {@link RiskScore} containing the final score, per-signal contributions,
-     *         and termination status
+     * <p>Loads the full dataset on each call. For bulk scoring use
+     * {@link #computeAllScores()} which loads the dataset only once.
+     *
+     * @param userId string representation of {@link ThreatObservation#employeeId()}
+     * @return {@link RiskScore} with signal contributions; returns a zero score if the
+     *         user is not found or data cannot be loaded
      */
     public RiskScore computeScore(String userId) {
-        log.debug("Computing risk score for user: {}", userId);
-
-        Map<String, Double> contributions = new LinkedHashMap<>();
-        boolean terminationPending = false;
-
+        log.debug("Computing risk score for userId={}", userId);
         try {
-            // ── Static factor: termination pending ───────────────────────────────
-            Optional<LdapEntry> ldap = ldapService.load().stream()
-                    .filter(e -> userId.equalsIgnoreCase(e.employeeName()))
+            Optional<ThreatObservation> match = observationService.load().stream()
+                    .filter(o -> String.valueOf(o.employeeId()).equals(userId))
                     .findFirst();
 
-            if (ldap.isPresent() && ldap.get().endDate() != null) {
-                terminationPending = true;
+            if (match.isEmpty()) {
+                log.warn("No ThreatObservation found for userId={}", userId);
+                return zeroScore(userId);
             }
-            contributions.put("staticTerminationPending",
-                    terminationPending ? props.weights().staticTerminationPending() : 0.0);
-
-            // PIP status — placeholder until Bronze Layer Employment feed is wired
-            contributions.put("staticPipStatus", 0.0);
-
-            // ── Anomaly: USB activity ─────────────────────────────────────────────
-            boolean hasUsbActivity = deviceService.load().stream()
-                    .anyMatch(e -> userId.equalsIgnoreCase(e.user())
-                            && e.activity() == DeviceEvent.Activity.CONNECT);
-            contributions.put("usbActivity",
-                    hasUsbActivity ? props.weights().usbActivity() : 0.0);
-
-            // ── Anomaly: after-hours logon ────────────────────────────────────────
-            LocalTime ahStart = props.thresholds().afterHoursStart();
-            LocalTime ahEnd   = props.thresholds().afterHoursEnd();
-            boolean hasAfterHoursLogon = logonService.load().stream()
-                    .filter(e -> userId.equalsIgnoreCase(e.user())
-                            && e.activity() == LogonEvent.Activity.LOGON)
-                    .anyMatch(e -> isAfterHours(e.timestamp().toLocalTime(), ahStart, ahEnd));
-            contributions.put("afterHoursLogon",
-                    hasAfterHoursLogon ? props.weights().afterHoursLogon() : 0.0);
-
-            // ── Anomaly: large file transfer (event-count proxy) ──────────────────
-            long fileEventCount = fileService.load().stream()
-                    .filter(e -> userId.equalsIgnoreCase(e.user()))
-                    .count();
-            boolean largeFileTransfer = fileEventCount > FILE_EVENT_COUNT_THRESHOLD;
-            contributions.put("largeFileTransfer",
-                    largeFileTransfer ? props.weights().largeFileTransfer() : 0.0);
-
-            // ── Anomaly: high external email ratio ────────────────────────────────
-            List<EmailEvent> emails = emailService.load().stream()
-                    .filter(e -> userId.equalsIgnoreCase(e.user()))
-                    .toList();
-            double externalRatio = computeExternalRatio(emails);
-            boolean highExternalRatio = externalRatio > props.thresholds().externalEmailRatio();
-            contributions.put("highExternalEmailRatio",
-                    highExternalRatio ? props.weights().highExternalEmailRatio() : 0.0);
+            return scoreFromObservation(match.get());
 
         } catch (IOException ex) {
-            log.error("Data loading error during risk scoring for user {}: {}", userId, ex.getMessage());
+            log.error("Failed to load dataset for userId={}: {}", userId, ex.getMessage());
+            return zeroScore(userId);
         }
-
-        double rawScore = contributions.values().stream().mapToDouble(Double::doubleValue).sum();
-        double clampedScore = Math.min(1.0, Math.max(0.0, rawScore));
-
-        log.debug("Risk score for {}: {} (contributions={})", userId, clampedScore, contributions);
-        return new RiskScore(userId, clampedScore, Collections.unmodifiableMap(contributions), terminationPending);
     }
 
     /**
-     * Returns {@code true} if {@code time} falls within the after-hours window.
-     * Handles windows that wrap midnight (e.g. 18:00–06:00).
+     * Computes Rs scores for every observation in the dataset, loading the CSV once.
+     *
+     * @return list of {@link RiskScore} records in source-file row order
+     * @throws IOException if the dataset CSV cannot be read
      */
-    private boolean isAfterHours(LocalTime time, LocalTime start, LocalTime end) {
-        if (start.isAfter(end)) {
-            // window wraps midnight: after-hours if time >= start OR time <= end
-            return !time.isBefore(start) || !time.isAfter(end);
-        }
-        return !time.isBefore(start) && !time.isAfter(end);
+    public List<RiskScore> computeAllScores() throws IOException {
+        log.debug("Computing risk scores for all observations");
+        List<ThreatObservation> all = observationService.load();
+        List<RiskScore> scores = all.stream()
+                .map(this::scoreFromObservation)
+                .toList();
+        log.debug("Scored {} observations", scores.size());
+        return scores;
     }
 
-    /**
-     * Calculates the fraction of unique recipient addresses across all of a user's
-     * emails that fall outside the organisation's domain.
-     */
-    private double computeExternalRatio(List<EmailEvent> emails) {
-        if (emails.isEmpty()) return 0.0;
+    // ── Core formula ──────────────────────────────────────────────────────────
 
-        long total = 0;
-        long external = 0;
-        for (EmailEvent email : emails) {
-            List<String> all = new ArrayList<>();
-            all.addAll(email.to());
-            all.addAll(email.cc());
-            all.addAll(email.bcc());
-            for (String addr : all) {
-                total++;
-                if (!addr.toLowerCase().endsWith(orgDomain.toLowerCase())) {
-                    external++;
-                }
-            }
-        }
-        return total == 0 ? 0.0 : (double) external / total;
+    private RiskScore scoreFromObservation(ThreatObservation obs) {
+        Map<String, Double> contributions = new LinkedHashMap<>();
+
+        // Signal 1 — Exfiltration: files burned to USB/optical media
+        boolean filesBurned = obs.totalFilesBurned() > props.thresholds().filesBurnedCount();
+        contributions.put("filesBurned",
+                filesBurned ? props.weights().filesBurned() : 0.0);
+
+        // Signal 2 — After-hours physical access
+        boolean afterHours = obs.lateExitFlag() || obs.entryDuringWeekend();
+        contributions.put("afterHoursAccess",
+                afterHours ? props.weights().afterHoursAccess() : 0.0);
+
+        // Signal 3 — Travel to hostile country while abroad
+        boolean travelRisk = obs.isAbroad()
+                && obs.hostilityCountryLevel() >= props.thresholds().hostilityLevelMin();
+        contributions.put("travelRisk",
+                travelRisk ? props.weights().travelRisk() : 0.0);
+
+        // Signal 4 — Personal adjudication risk factors
+        boolean personalRisk = obs.hasCriminalRecord() || obs.hasForeignCitizenship();
+        contributions.put("personalRiskFlag",
+                personalRisk ? props.weights().personalRiskFlag() : 0.0);
+
+        double raw = contributions.values().stream().mapToDouble(Double::doubleValue).sum();
+        double score = Math.min(1.0, Math.max(0.0, raw));
+
+        // terminationPending is not present in the pre-aggregated dataset schema
+        return new RiskScore(
+                String.valueOf(obs.employeeId()),
+                score,
+                Collections.unmodifiableMap(contributions),
+                false
+        );
+    }
+
+    private RiskScore zeroScore(String userId) {
+        Map<String, Double> empty = Map.of(
+                "filesBurned", 0.0,
+                "afterHoursAccess", 0.0,
+                "travelRisk", 0.0,
+                "personalRiskFlag", 0.0
+        );
+        return new RiskScore(userId, 0.0, empty, false);
     }
 }

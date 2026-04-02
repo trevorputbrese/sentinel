@@ -2,51 +2,57 @@ spring:
   application:
     name: sentinel
 
-  # ── Greenplum / PXF datasource ──────────────────────────────────────────────
-  datasource:
-    url: jdbc:postgresql://${GREENPLUM_HOST:localhost}:${GREENPLUM_PORT:5432}/${GREENPLUM_DB:sentinel}
-    username: ${GREENPLUM_USER:sentinel_user}
-    password: ${GREENPLUM_PASSWORD:changeme}
-    driver-class-name: org.postgresql.Driver
-    hikari:
-      maximum-pool-size: 10
-      connection-timeout: 30000
+  # ── Phase 1: datasource auto-configuration disabled ───────────────────────
+  # Greenplum / PXF is not provisioned in Phase 1. Excluding DataSourceAutoConfiguration
+  # prevents Spring Boot from attempting a JDBC connection at startup.
+  # Remove this exclusion in Phase 2 and uncomment the datasource block below.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
 
-  # ── Spring AI — VCF 9 Private AI (Ollama-compatible endpoint) ───────────────
-  ai:
-    ollama:
-      base-url: ${VCF_AI_BASE_URL:http://vcf-private-ai.local:11434}
-    model:
-      chat: ${VCF_AI_CHAT_MODEL:mistral}
-      embedding: ${VCF_AI_EMBED_MODEL:nomic-embed-text}
+  # ── Phase 2 — Greenplum / PXF datasource ─────────────────────────────────
+  # Uncomment when Tanzu Data Intelligence / Greenplum is provisioned.
+  # datasource:
+  #   url: jdbc:postgresql://${GREENPLUM_HOST:localhost}:${GREENPLUM_PORT:5432}/${GREENPLUM_DB:sentinel}
+  #   username: ${GREENPLUM_USER:sentinel_user}
+  #   password: ${GREENPLUM_PASSWORD:changeme}
+  #   driver-class-name: org.postgresql.Driver
+  #   hikari:
+  #     maximum-pool-size: 10
+  #     connection-timeout: 30000
 
-# ── Sentinel risk scoring weights ─────────────────────────────────────────────
+  # ── Phase 2 — VCF 9 Private AI (Ollama-compatible endpoint) ──────────────
+  # Uncomment when the VCF 9 GPU node is provisioned and reachable.
+  # Agent investigation calls will fail gracefully (503) until this is active.
+  # ai:
+  #   ollama:
+  #     base-url: ${VCF_AI_BASE_URL:http://vcf-private-ai.local:11434}
+  #   model:
+  #     chat: ${VCF_AI_CHAT_MODEL:mistral}
+  #     embedding: ${VCF_AI_EMBED_MODEL:nomic-embed-text}
+
+# ── Phase 1 — CSV Configuration ───────────────────────────────────────────────
+# Single pre-aggregated Kaggle dataset: 118,614 rows × 22 columns.
+# Place insider_threat_clean_dataset.csv in src/main/resources/data/ before build.
+# Override at deploy time with a file:// URI via cf set-env if mounting externally.
 sentinel:
   ingestion:
-    org-domain: "@company.com"   # used for external-email-ratio signal detection
-    ldap:
-      path: classpath:data/ldap.csv
-    logon:
-      path: classpath:data/logon.csv
-    device:
-      path: classpath:data/device.csv
-    file:
-      path: classpath:data/file.csv
-    email:
-      path: classpath:data/email.csv
+    observations:
+      path: classpath:data/insider_threat_clean_dataset.csv
+
+  # ── Risk scoring weights (Rs formula) ─────────────────────────────────────
+  # Signals derived from ThreatObservation columns — see RiskScoringService.
+  # Weights must sum to 1.0.
   risk:
     weights:
-      usb-activity: 0.30
-      after-hours-logon: 0.20
-      large-file-transfer: 0.25
-      high-external-email-ratio: 0.15
-      static-pip-status: 0.05
-      static-termination-pending: 0.05
+      files-burned: 0.30          # total_files_burned > threshold
+      after-hours-access: 0.25    # late_exit_flag OR entry_during_weekend
+      travel-risk: 0.25           # is_abroad AND hostility_country_level >= min
+      personal-risk-flag: 0.20    # has_criminal_record OR has_foreign_citizenship
     thresholds:
-      file-transfer-mb: 100
-      external-email-ratio: 0.5
-      after-hours-start: "18:00"
-      after-hours-end: "06:00"
+      files-burned-count: 5       # minimum total_files_burned to trigger signal
+      hostility-level-min: 1      # minimum hostility_country_level to trigger travel signal
 
 # ── Actuator ──────────────────────────────────────────────────────────────────
 management:
