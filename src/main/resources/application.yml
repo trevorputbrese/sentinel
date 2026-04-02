@@ -22,6 +22,18 @@ spring:
 
 # ── Sentinel risk scoring weights ─────────────────────────────────────────────
 sentinel:
+  ingestion:
+    org-domain: "@company.com"   # used for external-email-ratio signal detection
+    ldap:
+      path: classpath:data/ldap.csv
+    logon:
+      path: classpath:data/logon.csv
+    device:
+      path: classpath:data/device.csv
+    file:
+      path: classpath:data/file.csv
+    email:
+      path: classpath:data/email.csv
   risk:
     weights:
       usb-activity: 0.30
