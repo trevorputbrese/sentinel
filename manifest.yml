@@ -1,0 +1,30 @@
+---
+applications:
+  - name: sentinel
+    memory: 1G
+    disk_quota: 512M
+    instances: 1
+    buildpacks:
+      - java_buildpack_offline
+    path: target/sentinel-0.0.1-SNAPSHOT.jar
+    health-check-type: http
+    health-check-http-endpoint: /actuator/health
+
+    env:
+      JBP_CONFIG_OPEN_JDK_JRE: '{ jre: { version: 21.+ } }'
+      SPRING_PROFILES_ACTIVE: cloud
+
+      # VCF 9 Private AI — override at deploy time or bind via service
+      VCF_AI_BASE_URL: http://vcf-private-ai.local:11434
+      VCF_AI_CHAT_MODEL: mistral
+      VCF_AI_EMBED_MODEL: nomic-embed-text
+
+      # Greenplum — prefer binding via service tile; these are fallback envvars
+      GREENPLUM_HOST: greenplum.service.internal
+      GREENPLUM_PORT: "5432"
+      GREENPLUM_DB: sentinel
+      GREENPLUM_USER: sentinel_user
+      # GREENPLUM_PASSWORD: set via cf set-env or Credhub binding
+
+    services:
+      - sentinel-greenplum   # Tanzu Data Intelligence / Greenplum service instance
