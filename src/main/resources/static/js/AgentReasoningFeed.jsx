@@ -1,45 +1,315 @@
 /**
- * AgentReasoningFeed — Investigation Panel showing the Spring AI agent's
- * reasoning steps as a clean numbered list.
+ * AgentReasoningFeed — structured Investigation Panel.
  *
- * Connects to GET /api/agent/reasoning-stream?userId={userId} via SSE.
- * Event types handled:
- *   - "reasoning-step"         → appends a numbered step to the list
- *   - "investigation-complete" → shows conclusion card, closes stream
- *   - "error"                  → shows error step, closes stream
+ * Parses the raw step strings emitted by the backend (e.g. "[PROFILE] Profile — dept: X | ...")
+ * and renders each as a styled category card with a 2-column key-value grid.
+ * The RISK_SCORE step is rendered as a card with labeled progress bars.
+ * The investigation-complete conclusion is rendered as an Assessment card with
+ * a risk-coloured "Recommended Action" callout box.
  *
- * Re-connects whenever the userId prop changes.
+ * No backend / API changes — all formatting is client-side parse-and-display.
  */
+
+// ── Category metadata ──────────────────────────────────────────────────────────
+const CAT_META = {
+  PROFILE: {
+    label: 'Profile', icon: '👤', color: '#2563eb', bg: '#eff6ff',
+    keys: ['dept','campus','position','seniority_years','contractor','classification','origin'],
+  },
+  EXFILTRATION: {
+    label: 'Exfiltration Indicators', icon: '⚠️', color: '#dc2626', bg: '#fef2f2',
+    keys: ['total_files_burned','burned_from_other','total_printed_pages','printed_off_hours'],
+  },
+  ACCESS: {
+    label: 'Access Patterns', icon: '🏢', color: '#d97706', bg: '#fffbeb',
+    keys: ['num_entries','num_unique_campus','late_exit_flag','entry_during_weekend'],
+  },
+  TRAVEL: {
+    label: 'Travel Risk', icon: '✈️', color: '#7c3aed', bg: '#f5f3ff',
+    keys: ['is_abroad','trip_day_number','hostility_country_level'],
+  },
+  PERSONAL: {
+    label: 'Personal Factors', icon: '🔒', color: '#ea580c', bg: '#fff7ed',
+    keys: ['has_foreign_citizenship','has_criminal_record','has_medical_history'],
+  },
+  RISK_SCORE: {
+    label: 'Risk Score', icon: '📊', color: '#374151', bg: '#f9fafb', keys: [],
+  },
+};
+
+const KV_LABELS = {
+  dept: 'Department',          campus: 'Campus',           position: 'Position',
+  seniority_years: 'Seniority', contractor: 'Employment',  classification: 'Clearance Level',
+  origin: 'Country of Origin',
+  total_files_burned: 'Files Burned',  burned_from_other: 'From External Source',
+  total_printed_pages: 'Pages Printed', printed_off_hours: 'Printed Off-Hours',
+  num_entries: 'Building Entries',     num_unique_campus: 'Unique Campuses',
+  late_exit_flag: 'Late Exit',         entry_during_weekend: 'Weekend Entry',
+  is_abroad: 'Currently Abroad',       trip_day_number: 'Trip Day',
+  hostility_country_level: 'Hostility Level',
+  has_foreign_citizenship: 'Foreign Citizenship',
+  has_criminal_record: 'Criminal Record',
+  has_medical_history: 'Medical History',
+};
+
+// Keys whose "true" value indicates a risk signal (shown in amber)
+const RISK_BOOL_KEYS = new Set([
+  'late_exit_flag','entry_during_weekend','is_abroad',
+  'has_foreign_citizenship','has_criminal_record','has_medical_history',
+]);
+
+// Max weight per signal — mirrors application.yml values, used only for bar display
+const SIGNAL_MAX = {
+  filesBurned: 0.30, afterHoursAccess: 0.25, travelRisk: 0.25, personalRiskFlag: 0.20,
+};
+
+const SIGNAL_LABELS = {
+  filesBurned: 'Files Burned',  afterHoursAccess: 'After-Hours Access',
+  travelRisk:  'Travel Risk',   personalRiskFlag: 'Personal Risk',
+};
+
+// ── Parsers ────────────────────────────────────────────────────────────────────
+
+function parseStep(raw) {
+  const m = raw.match(/^\[([A-Z_]+)\]/);
+  if (!m) return null;
+  const category = m[1];
+  const content  = raw.slice(m[0].length).trim();
+  if (category === 'RISK_SCORE') return { category, data: parseRiskScore(content) };
+  return { category, data: parsePipeKV(content) };
+}
+
+// "Profile — id: 42 | dept: X | ..." → { dept: 'X', ... }  (id is always skipped)
+function parsePipeKV(text) {
+  const result   = {};
+  const afterDash = text.replace(/^.*?—\s*/, '');
+  afterDash.split('|').forEach(pair => {
+    const ci = pair.indexOf(':');
+    if (ci < 0) return;
+    const key = pair.slice(0, ci).trim();
+    const val = pair.slice(ci + 1).trim();
+    if (key && key !== 'id') result[key] = val;
+  });
+  return result;
+}
+
+// "RiskScore[user=42, ..., score=0.25, ..., signals={k=v, ...}]"
+function parseRiskScore(text) {
+  const sm = text.match(/score=([0-9.]+)/);
+  const gm = text.match(/signals=\{([^}]+)\}/);
+  const score = sm ? parseFloat(sm[1]) : 0;
+  const signals = {};
+  if (gm) {
+    gm[1].split(',').forEach(p => {
+      const [k, v] = p.trim().split('=');
+      if (k && v !== undefined) signals[k.trim()] = parseFloat(v.trim());
+    });
+  }
+  return { score, signals };
+}
+
+// Splits conclusion text into { body, action }
+function parseConclusion(text) {
+  if (!text) return { body: '', action: '' };
+  const actionMatch = text.match(/Recommended action:\s*(.+)/i);
+  const action = actionMatch ? actionMatch[1].trim() : '';
+  const body = text
+    .replace(/Recommended action:.*$/im, '')
+    .replace(/^Rule-based assessment[^\n]*\n*/im, '')
+    .replace(/^Risk classification:[^\n]*\n*/im, '')
+    .trim();
+  return { body, action };
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────────
+
+function riskTier(score) {
+  if (score > 0.6) return 'high';
+  if (score > 0.3) return 'med';
+  return 'low';
+}
+function tierLabel(tier) {
+  return tier === 'high' ? 'High' : tier === 'med' ? 'Med' : 'Low';
+}
+
+function formatValue(key, val) {
+  if (key === 'contractor') return val === 'true' ? 'Contractor' : 'Staff';
+  if (key === 'seniority_years') return parseFloat(val || 0).toFixed(0) + ' yrs';
+  if (key === 'hostility_country_level') {
+    const n = parseInt(val, 10);
+    return n === 0 ? 'None (0)' : `Level ${n}`;
+  }
+  if (RISK_BOOL_KEYS.has(key)) {
+    const yes = val === 'true' || val === true;
+    return yes
+      ? <span className="kv-bool kv-bool-flag">● Yes</span>
+      : <span className="kv-bool kv-bool-clear">No</span>;
+  }
+  return val || '—';
+}
+
+// ── Card sub-components ────────────────────────────────────────────────────────
+
+function CategoryCard({ category, data }) {
+  const meta = CAT_META[category];
+  if (!meta) return null;
+  const keys = meta.keys.filter(k => k in data);
+  return (
+    <div className="inv-card" style={{ borderLeftColor: meta.color }}>
+      <div className="inv-card-header" style={{ background: meta.bg }}>
+        <span className="inv-card-icon">{meta.icon}</span>
+        <span className="inv-card-label" style={{ color: meta.color }}>{meta.label}</span>
+      </div>
+      <div className="inv-card-body">
+        <div className="inv-kv-grid">
+          {keys.map(k => (
+            <div key={k} className="kv-item">
+              <span className="kv-key">{KV_LABELS[k] || k}</span>
+              <span className="kv-val">{formatValue(k, data[k])}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RiskScoreCard({ data, tier, score }) {
+  const meta         = CAT_META.RISK_SCORE;
+  const displayScore = score !== null && score !== undefined ? score : (data?.score ?? 0);
+  const displayTier  = tier || riskTier(displayScore);
+  const scoreInt     = Math.round(displayScore * 100);
+
+  const scoreColor = displayTier === 'high' ? 'var(--risk-high)'
+                   : displayTier === 'med'  ? 'var(--risk-med)'
+                   : 'var(--risk-low)';
+  const barColor   = displayTier === 'high' ? '#dc2626'
+                   : displayTier === 'med'  ? '#d97706'
+                   : '#16a34a';
+
+  return (
+    <div className="inv-card" style={{ borderLeftColor: meta.color }}>
+      <div className="inv-card-header" style={{ background: meta.bg }}>
+        <span className="inv-card-icon">{meta.icon}</span>
+        <span className="inv-card-label" style={{ color: meta.color }}>{meta.label}</span>
+      </div>
+      <div className="inv-card-body">
+        {/* Score display */}
+        <div className="inv-rs-score-row">
+          <span className="inv-rs-number" style={{ color: scoreColor }}>{scoreInt}</span>
+          <div>
+            <div className="inv-rs-sublabel">/ 100  ·  Risk Score</div>
+            <span className={`risk-badge badge-${displayTier}`} style={{ marginTop: 6, display: 'inline-flex' }}>
+              <span className="badge-dot" />{tierLabel(displayTier)} Risk
+            </span>
+          </div>
+        </div>
+
+        {/* Signal progress bars */}
+        <div className="signal-bars">
+          {Object.entries(SIGNAL_MAX).map(([key, maxW]) => {
+            const contribution = data?.signals?.[key] ?? 0;
+            const pct  = maxW > 0 ? Math.min(100, Math.round((contribution / maxW) * 100)) : 0;
+            const pts  = Math.round(contribution * 100);
+            const maxP = Math.round(maxW * 100);
+            return (
+              <div key={key} className="signal-bar-item">
+                <div className="signal-bar-meta">
+                  <span className="signal-bar-name">{SIGNAL_LABELS[key]}</span>
+                  <span className="signal-bar-pts">{pts} / {maxP} pts</span>
+                </div>
+                <div className="signal-bar-track">
+                  <div
+                    className="signal-bar-fill"
+                    style={{ width: pct + '%', background: pct > 0 ? barColor : 'transparent' }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AssessmentCard({ conclusion, tier }) {
+  const { body, action } = parseConclusion(conclusion);
+  const t = tier || 'low';
+  const headerColor = t === 'high' ? 'var(--risk-high)' : t === 'med' ? 'var(--risk-med)' : 'var(--risk-low)';
+  const headerBg    = t === 'high' ? 'var(--risk-high-bg)' : t === 'med' ? 'var(--risk-med-bg)' : 'var(--risk-low-bg)';
+
+  return (
+    <div className="inv-card" style={{ borderLeftColor: headerColor }}>
+      <div className="inv-card-header" style={{ background: headerBg }}>
+        <span className="inv-card-icon">📋</span>
+        <span className="inv-card-label" style={{ color: headerColor }}>Assessment</span>
+      </div>
+      <div className="inv-card-body">
+        {body ? <p className="assessment-body">{body}</p> : null}
+        {action ? (
+          <div className={`assessment-action-box action-${t}`}>
+            <span className="assessment-action-label">Recommended Action</span>
+            {action}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function LoadingCard() {
+  return (
+    <div className="inv-loading-card">
+      <div className="spinner" />
+      <span>Analyzing…</span>
+    </div>
+  );
+}
+
+function ErrorCard({ message }) {
+  return (
+    <div className="inv-error-card">
+      <span>✕</span>
+      <span>{message}</span>
+    </div>
+  );
+}
+
+// ── Main component ─────────────────────────────────────────────────────────────
+
 function AgentReasoningFeed({ userId }) {
-  const [steps,      setSteps]      = React.useState([]);
-  const [active,     setActive]     = React.useState(false);
-  const [conclusion, setConclusion] = React.useState(null);
-  const [finalScore, setFinalScore] = React.useState(null);
-  const [streamErr,  setStreamErr]  = React.useState(null);
-  const stepsEndRef = React.useRef(null);
+  const [parsedSteps, setParsedSteps] = React.useState({});
+  const [active,      setActive]      = React.useState(false);
+  const [conclusion,  setConclusion]  = React.useState(null);
+  const [finalScore,  setFinalScore]  = React.useState(null);
+  const [streamErr,   setStreamErr]   = React.useState(null);
+  const scrollRef = React.useRef(null);
 
-  // Auto-scroll to latest step
+  // Auto-scroll to bottom as content arrives
   React.useEffect(() => {
-    if (stepsEndRef.current) {
-      stepsEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [steps, active]);
+  }, [parsedSteps, active, conclusion]);
 
-  // Connect / reconnect whenever userId changes
+  // SSE connection — reset and reconnect whenever userId changes
   React.useEffect(() => {
     if (!userId) return;
-
-    setSteps([]);
+    setParsedSteps({});
     setConclusion(null);
     setFinalScore(null);
     setStreamErr(null);
     setActive(true);
 
     const url = '/api/agent/reasoning-stream?userId=' + encodeURIComponent(userId);
-    const es = new EventSource(url);
+    const es  = new EventSource(url);
 
     es.addEventListener('reasoning-step', e => {
-      setSteps(prev => [...prev, e.data]);
+      const parsed = parseStep(e.data);
+      if (parsed) {
+        setParsedSteps(prev => ({ ...prev, [parsed.category]: parsed.data }));
+      }
     });
 
     es.addEventListener('investigation-complete', e => {
@@ -63,9 +333,7 @@ function AgentReasoningFeed({ userId }) {
     });
 
     es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) {
-        setActive(false);
-      }
+      if (es.readyState === EventSource.CLOSED) setActive(false);
     };
 
     return () => es.close();
@@ -87,112 +355,78 @@ function AgentReasoningFeed({ userId }) {
     );
   }
 
-  const statusClass  = active      ? 'status-active'   :
-                       streamErr   ? 'status-error'     : 'status-complete';
-  const statusLabel  = active      ? 'Investigating…'  :
-                       streamErr   ? 'Error'            : 'Complete';
+  const profile      = parsedSteps.PROFILE || {};
+  const riskData     = parsedSteps.RISK_SCORE;
+  const computedScore = finalScore !== null ? finalScore : (riskData?.score ?? null);
+  const tier         = computedScore !== null ? riskTier(computedScore) : null;
 
-  const tier         = finalScore !== null ? riskTierInv(finalScore) : null;
+  const statusClass = active    ? 'status-active'   :
+                      streamErr ? 'status-error'     : 'status-complete';
+  const statusLabel = active    ? 'Investigating…'  :
+                      streamErr ? 'Error'            : 'Complete';
+
+  // Subject stats derived from PROFILE step
+  const stats = profile.dept ? [
+    { label: 'Dept',     value: profile.dept },
+    { label: 'Position', value: profile.position },
+    { label: 'Seniority',value: profile.seniority_years ? parseFloat(profile.seniority_years).toFixed(0) + ' yrs' : '—' },
+    { label: 'Status',   value: profile.contractor === 'true' ? 'Contractor' : 'Staff' },
+  ] : [];
 
   return (
     <div className="investigation-panel">
-      {/* Panel header */}
+      {/* ── Panel header ── */}
       <div className="inv-header">
-        <div className="inv-header-left">
-          <div className="inv-title">Investigation Report</div>
-          <div className="inv-subject-row">
-            <span className="inv-subject-label">Subject:</span>
-            <span className="inv-subject-id">{userId}</span>
-            {finalScore !== null && (
-              <span className={`risk-badge badge-${tier}`}>
-                <span className="badge-dot" />
-                {tierLabelInv(finalScore)}
-              </span>
-            )}
+        <div className="inv-header-title-row">
+          <span className="inv-title">Investigation Report</span>
+          <div className={`inv-status ${statusClass}`}>
+            <span className="inv-status-dot" />
+            {statusLabel}
           </div>
         </div>
-        <div className={`inv-status ${statusClass}`}>
-          <span className="inv-status-dot" />
-          {statusLabel}
+
+        <div className="inv-subject-row">
+          <span className="inv-subject-label">Subject:</span>
+          <span className="inv-subject-id">{userId}</span>
+          {tier && (
+            <span className={`risk-badge badge-${tier}`}>
+              <span className="badge-dot" />{tierLabel(tier)} Risk
+            </span>
+          )}
         </div>
-      </div>
 
-      {/* Step list */}
-      <div className="inv-steps-wrap">
-        <div className="steps-list">
-          {steps.map((step, i) => (
-            <div key={i} className="step-item">
-              <div className="step-track">
-                <div className="step-circle">{i + 1}</div>
-              </div>
-              <div className="step-body">
-                <p className="step-text">{step}</p>
-              </div>
-            </div>
-          ))}
-
-          {/* Spinner step while active */}
-          {active && (
-            <div className="step-item">
-              <div className="step-track">
-                <div className="step-spinner-circle">
-                  <div className="spinner" />
+        {stats.length > 0 && (
+          <div className="inv-subject-stats">
+            {stats.map((s, i) => (
+              <React.Fragment key={s.label}>
+                {i > 0 && <span className="inv-stat-sep">·</span>}
+                <div className="inv-stat-item">
+                  <span className="inv-stat-label">{s.label}</span>
+                  <span className="inv-stat-value">{s.value || '—'}</span>
                 </div>
-              </div>
-              <div className="step-body">
-                <p className="step-thinking">Analyzing…</p>
-              </div>
-            </div>
-          )}
-
-          {/* Error step */}
-          {streamErr && (
-            <div className="step-item step-error">
-              <div className="step-track">
-                <div className="step-circle" style={{ background: 'var(--risk-high)' }}>✕</div>
-              </div>
-              <div className="step-body">
-                <p className="step-text" style={{ color: 'var(--risk-high)' }}>{streamErr}</p>
-              </div>
-            </div>
-          )}
-
-          <div ref={stepsEndRef} />
-        </div>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Conclusion card */}
-      {conclusion && (
-        <div className="inv-conclusion">
-          <div className="conclusion-label">Assessment</div>
-          {finalScore !== null && (
-            <div className="conclusion-score-row">
-              <span className={`conclusion-score-value score-${tier}`}>
-                {Math.round(finalScore * 100)}
-              </span>
-              <span className={`risk-badge badge-${tier}`}>
-                <span className="badge-dot" />
-                {tierLabelInv(finalScore)} Risk
-              </span>
-            </div>
-          )}
-          <div className="conclusion-body">{conclusion}</div>
-        </div>
-      )}
+      {/* ── Category cards ── */}
+      <div className="inv-cards-scroll" ref={scrollRef}>
+        {parsedSteps.PROFILE      && <CategoryCard category="PROFILE"      data={parsedSteps.PROFILE}      />}
+        {parsedSteps.EXFILTRATION && <CategoryCard category="EXFILTRATION" data={parsedSteps.EXFILTRATION} />}
+        {parsedSteps.ACCESS       && <CategoryCard category="ACCESS"       data={parsedSteps.ACCESS}       />}
+        {parsedSteps.TRAVEL       && <CategoryCard category="TRAVEL"       data={parsedSteps.TRAVEL}       />}
+        {parsedSteps.PERSONAL     && <CategoryCard category="PERSONAL"     data={parsedSteps.PERSONAL}     />}
+        {parsedSteps.RISK_SCORE   && (
+          <RiskScoreCard data={parsedSteps.RISK_SCORE} tier={tier} score={computedScore} />
+        )}
+        {active    && <LoadingCard />}
+        {streamErr && <ErrorCard message={streamErr} />}
+        {conclusion && <AssessmentCard conclusion={conclusion} tier={tier} />}
+        <div style={{ height: 8 }} />
+      </div>
     </div>
   );
-}
-
-function riskTierInv(score) {
-  if (score > 0.6) return 'high';
-  if (score > 0.3) return 'med';
-  return 'low';
-}
-
-function tierLabelInv(score) {
-  if (score > 0.6) return 'High';
-  if (score > 0.3) return 'Med';
-  return 'Low';
 }
 
 window.AgentReasoningFeed = AgentReasoningFeed;

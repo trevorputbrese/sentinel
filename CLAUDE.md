@@ -1,5 +1,12 @@
 # Project Sentinel — CLAUDE.md
 
+## Current Status
+- Phase 1 complete and running locally on localhost:8080
+- Investigation report UI redesign in progress
+- Next step: cf push to Tanzu Platform (manifest.yml is ready)
+- VCF 9 LLM endpoint not yet wired — app running in Phase 1
+  rule-based fallback mode
+
 ## What This Is
 A Spring Boot 3.4+ / Spring AI demonstration app for an AI-Driven Insider Threat 
 Program targeting federal agency use cases on VMware Tanzu / VCF 9.

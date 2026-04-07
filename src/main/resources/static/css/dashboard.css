@@ -839,3 +839,288 @@ body {
 .step-item.step-error .step-text {
   color: var(--risk-high);
 }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   Investigation Panel — structured card redesign
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* Override inv-header to column layout for multi-row subject display */
+.inv-header {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.inv-header-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Subject stats row (dept / position / seniority / status) */
+.inv-subject-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+}
+
+.inv-stat-sep {
+  color: var(--border-strong);
+  font-size: 13px;
+  margin: 0 8px;
+  line-height: 1;
+}
+
+.inv-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.inv-stat-label {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-secondary);
+}
+
+.inv-stat-value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ── Scrollable cards container ────────────────────────────────────────────── */
+.inv-cards-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-root);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.inv-cards-scroll::-webkit-scrollbar       { width: 5px; }
+.inv-cards-scroll::-webkit-scrollbar-track { background: transparent; }
+.inv-cards-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+
+/* ── Category card ─────────────────────────────────────────────────────────── */
+.inv-card {
+  background: var(--bg-card);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  border-left: 4px solid transparent;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.inv-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.inv-card-icon {
+  font-size: 15px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.inv-card-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.inv-card-body {
+  padding: 12px 14px;
+}
+
+/* ── Key-value grid ────────────────────────────────────────────────────────── */
+.inv-kv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 20px;
+}
+
+.kv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kv-key {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.kv-val {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Boolean value badges */
+.kv-bool {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.kv-bool-flag  { color: var(--risk-med); }   /* risk indicator = true  */
+.kv-bool-clear { color: var(--text-secondary); }  /* = false / no risk */
+
+/* ── Risk Score card ───────────────────────────────────────────────────────── */
+.inv-rs-score-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.inv-rs-number {
+  font-family: var(--font-mono);
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.inv-rs-sublabel {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+/* Signal progress bars */
+.signal-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.signal-bar-item { }
+
+.signal-bar-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  gap: 8px;
+}
+
+.signal-bar-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.signal-bar-pts {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.signal-bar-track {
+  height: 7px;
+  background: var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.signal-bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.5s ease;
+}
+
+/* ── Assessment card ───────────────────────────────────────────────────────── */
+.assessment-body {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+  margin-bottom: 12px;
+}
+
+.assessment-action-box {
+  padding: 10px 14px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-left: 4px solid;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.assessment-action-box.action-high {
+  border-color: var(--risk-high);
+  background: var(--risk-high-bg);
+  color: #7f1d1d;
+}
+.assessment-action-box.action-med {
+  border-color: var(--risk-med);
+  background: var(--risk-med-bg);
+  color: #78350f;
+}
+.assessment-action-box.action-low {
+  border-color: var(--risk-low);
+  background: var(--risk-low-bg);
+  color: #14532d;
+}
+
+.assessment-action-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  margin-bottom: 3px;
+  opacity: 0.7;
+}
+
+/* ── Loading / error inline cards ─────────────────────────────────────────── */
+.inv-loading-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-card);
+  border-radius: var(--radius);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.inv-error-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--risk-high-bg);
+  border-radius: var(--radius);
+  border: 1px solid var(--risk-high-border);
+  color: var(--risk-high);
+  font-size: 13px;
+  flex-shrink: 0;
+}
