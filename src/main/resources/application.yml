@@ -11,16 +11,18 @@ spring:
       - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
       - org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
 
-  # ── Phase 2 — Greenplum / PXF datasource ─────────────────────────────────
-  # Uncomment when Tanzu Data Intelligence / Greenplum is provisioned.
-  # datasource:
-  #   url: jdbc:postgresql://${GREENPLUM_HOST:localhost}:${GREENPLUM_PORT:5432}/${GREENPLUM_DB:sentinel}
-  #   username: ${GREENPLUM_USER:sentinel_user}
-  #   password: ${GREENPLUM_PASSWORD:changeme}
-  #   driver-class-name: org.postgresql.Driver
-  #   hikari:
-  #     maximum-pool-size: 10
-  #     connection-timeout: 30000
+  # ── Phase 2/3 — Greenplum / PXF datasource ───────────────────────────────
+  # DataSourceAutoConfiguration remains excluded; DataSourceConfig creates the
+  # bean manually when GP_HOST is present. These properties are still resolved
+  # by Spring's environment (env vars override defaults at deploy time).
+  datasource:
+    url: jdbc:postgresql://${GP_HOST:localhost}:${GP_PORT:5432}/${GP_DB:sentinel_dl}
+    username: ${GP_USER:sentinel_user}
+    password: ${GP_PASSWORD:changeme}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 30000
 
   # ── Phase 2 — VCF 9 Private AI (Ollama-compatible endpoint) ──────────────
   # Uncomment when the VCF 9 GPU node is provisioned and reachable.

@@ -5,8 +5,12 @@ import com.opencsv.exceptions.CsvValidationException;
 import com.sentinel.model.ThreatObservation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -32,33 +36,102 @@ import java.util.Map;
  * <pre>sentinel.ingestion.observations.path</pre>
  * defaulting to {@code classpath:data/insider_threat_clean_dataset.csv}.
  *
- * <p><b>Performance note:</b> This service loads the full dataset into memory on
- * every {@link #load()} call. For Phase 1 (demo), this is acceptable. Phase 2 should
- * replace this with a Greenplum PXF-backed repository and add result caching.
+ * <p><b>Data source routing:</b> When {@code GP_HOST} is present in the environment,
+ * {@link com.sentinel.config.DataSourceConfig} activates and a
+ * {@link JdbcTemplate} qualified as {@code greenplumJdbcTemplate} is injected.
+ * {@link #load()} then queries the {@code threat_observations} Greenplum table
+ * (Phase 2/3). When no DataSource is available the method falls back to CSV
+ * loading (Phase 1 mode) — no code change is needed in callers.
+ *
+ * <p><b>Performance note:</b> Both paths load the full dataset into memory on
+ * every {@link #load()} call. Phase 2 should add result caching on top of
+ * the Greenplum path.
  */
 @Service
 public class ThreatObservationIngestionService {
 
     private static final Logger log = LoggerFactory.getLogger(ThreatObservationIngestionService.class);
 
+    private static final String GREENPLUM_QUERY = """
+            SELECT employee_department, employee_campus, employee_position,
+                   employee_seniority_years, is_contractor, employee_classification,
+                   employee_origin_country, has_foreign_citizenship, has_criminal_record,
+                   has_medical_history, total_printed_pages, num_printed_pages_off_hours,
+                   total_files_burned, burned_from_other, is_abroad, trip_day_number,
+                   hostility_country_level, num_entries, num_unique_campus,
+                   late_exit_flag, entry_during_weekend, is_malicious
+            FROM threat_observations
+            """;
+
     @Value("${sentinel.ingestion.observations.path:classpath:data/insider_threat_clean_dataset.csv}")
     private String csvPath;
 
     private final ResourceLoader resourceLoader;
+
+    @Nullable
+    @Autowired(required = false)
+    @Qualifier("greenplumJdbcTemplate")
+    private JdbcTemplate jdbcTemplate;
 
     public ThreatObservationIngestionService(ResourceLoader resourceLoader) {
         this.resourceLoader = resourceLoader;
     }
 
     /**
-     * Parses all rows from the configured CSV source into {@link ThreatObservation} records.
+     * Loads all {@link ThreatObservation} records from whichever source is active.
+     * Greenplum is used when {@code GP_HOST} is set; CSV is the fallback.
      *
-     * @return list of observations in source-file row order; row index is used as
-     *         {@link ThreatObservation#employeeId()} (1-based)
-     * @throws IOException if the file cannot be opened or a row cannot be parsed
+     * @return list of observations; {@link ThreatObservation#employeeId()} is the
+     *         1-based row index regardless of source
+     * @throws IOException if the CSV source cannot be read (Greenplum errors are
+     *         propagated as unchecked {@link org.springframework.dao.DataAccessException})
      */
     public List<ThreatObservation> load() throws IOException {
-        log.debug("Loading ThreatObservations from {}", csvPath);
+        if (jdbcTemplate != null) {
+            log.info("GP_HOST detected — loading ThreatObservations from Greenplum");
+            return loadFromGreenplum();
+        }
+        log.debug("No DataSource available — falling back to CSV: {}", csvPath);
+        return loadFromCsv();
+    }
+
+    // ── Greenplum path ────────────────────────────────────────────────────────
+
+    private List<ThreatObservation> loadFromGreenplum() {
+        List<ThreatObservation> results = jdbcTemplate.query(GREENPLUM_QUERY, (rs, rowNum) ->
+                new ThreatObservation(
+                        rowNum + 1,
+                        rs.getString("employee_department"),
+                        rs.getString("employee_campus"),
+                        rs.getString("employee_position"),
+                        rs.getDouble("employee_seniority_years"),
+                        rs.getBoolean("is_contractor"),
+                        rs.getString("employee_classification"),
+                        rs.getString("employee_origin_country"),
+                        rs.getBoolean("has_foreign_citizenship"),
+                        rs.getBoolean("has_criminal_record"),
+                        rs.getBoolean("has_medical_history"),
+                        rs.getInt("total_printed_pages"),
+                        rs.getInt("num_printed_pages_off_hours"),
+                        rs.getInt("total_files_burned"),
+                        rs.getInt("burned_from_other"),
+                        rs.getBoolean("is_abroad"),
+                        rs.getInt("trip_day_number"),
+                        rs.getInt("hostility_country_level"),
+                        rs.getInt("num_entries"),
+                        rs.getInt("num_unique_campus"),
+                        rs.getBoolean("late_exit_flag"),
+                        rs.getBoolean("entry_during_weekend"),
+                        rs.getBoolean("is_malicious")
+                )
+        );
+        log.info("Loaded {} ThreatObservation records from Greenplum", results.size());
+        return results;
+    }
+
+    // ── CSV path (Phase 1 fallback) ───────────────────────────────────────────
+
+    private List<ThreatObservation> loadFromCsv() throws IOException {
         List<ThreatObservation> results = new ArrayList<>();
 
         try (Reader reader = new InputStreamReader(
@@ -69,17 +142,17 @@ public class ThreatObservationIngestionService {
             int rowIndex = 0;
             while ((row = csv.readMap()) != null) {
                 rowIndex++;
-                results.add(mapRow(rowIndex, row));
+                results.add(mapCsvRow(rowIndex, row));
             }
         } catch (CsvValidationException e) {
             throw new IOException("Failed to parse ThreatObservation CSV: " + csvPath, e);
         }
 
-        log.debug("Loaded {} ThreatObservation records", results.size());
+        log.debug("Loaded {} ThreatObservation records from CSV", results.size());
         return results;
     }
 
-    private ThreatObservation mapRow(int employeeId, Map<String, String> row) {
+    private ThreatObservation mapCsvRow(int employeeId, Map<String, String> row) {
         return new ThreatObservation(
                 employeeId,
                 str(row, "employee_department"),

@@ -15,7 +15,7 @@
 applications:
   - name: sentinel
     memory: 1G
-    disk_quota: 768M    # 512 MB base + headroom for bundled CSV dataset files
+    disk_quota: 1G    # 512 MB base + headroom for bundled CSV dataset files
     instances: 1
     buildpacks:
       - java_buildpack_offline
@@ -35,12 +35,12 @@ applications:
 
       # ── Phase 2 — Greenplum / PXF ──────────────────────────────────────────
       # Uncomment and set when the Tanzu Data Intelligence tile is provisioned.
-      # Prefer Credhub binding for GREENPLUM_PASSWORD rather than cf set-env.
-      # GREENPLUM_HOST: greenplum.service.internal
-      # GREENPLUM_PORT: "5432"
-      # GREENPLUM_DB: sentinel
-      # GREENPLUM_USER: sentinel_user
-      # GREENPLUM_PASSWORD: (set via cf set-env or Credhub binding)
+      # Prefer Credhub binding for GP_PASSWORD rather than cf set-env.
+      # GP_HOST: greenplum.service.internal
+      # GP_PORT: "5432"
+      # GP_DB: sentinel_dl
+      # GP_USER: sentinel_user
+      # GP_PASSWORD: (set via cf set-env or Credhub binding)
 
     # ── Phase 2 — marketplace service bindings ────────────────────────────────
     # Uncomment each service as it is provisioned in the Tanzu marketplace.
