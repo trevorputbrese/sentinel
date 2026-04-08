@@ -38,7 +38,9 @@ public class HealthController {
             "googleapis.com", "huggingface.co", "together.ai", "groq.com"
     );
 
-    @Value("${spring.ai.openai.base-url:}")
+    // GenAIChatCfEnvProcessor (java-cfenv) populates spring.ai.openai.chat.base-url
+    // from the sentinel-llm service binding — not the root spring.ai.openai.base-url.
+    @Value("${spring.ai.openai.chat.base-url:${spring.ai.openai.base-url:}}")
     private String llmBaseUrl;
 
     @Value("${spring.ai.openai.chat.options.model:gemma3-4b}")
