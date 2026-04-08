@@ -194,6 +194,9 @@ public class InvestigativeAgent {
         private final EmployeeRiskWindowIngestionService ingestionService;
         private final RiskScoringService riskScoringService;
 
+        // Loaded once on first find() call — avoids 7 × Greenplum-timeout-then-CSV-fallback
+        private List<EmployeeRiskWindow> cachedWindows = null;
+
         String investigatedUserId = null;
         double calculatedRiskScore = 0.0;
 
@@ -322,14 +325,18 @@ public class InvestigativeAgent {
         // ── Helpers ───────────────────────────────────────────────────────────
 
         private Optional<EmployeeRiskWindow> find(String userId) {
-            try {
-                return ingestionService.load().stream()
-                        .filter(w -> w.employeeId().equals(userId))
-                        .findFirst();
-            } catch (IOException ex) {
-                log.error("Failed to load EmployeeRiskWindows for userId={}: {}", userId, ex.getMessage());
-                return Optional.empty();
+            if (cachedWindows == null) {
+                try {
+                    cachedWindows = ingestionService.load();
+                    log.debug("Loaded {} EmployeeRiskWindow records for investigation", cachedWindows.size());
+                } catch (IOException ex) {
+                    log.error("Failed to load EmployeeRiskWindows: {}", ex.getMessage());
+                    cachedWindows = Collections.emptyList();
+                }
             }
+            return cachedWindows.stream()
+                    .filter(w -> w.employeeId().equals(userId))
+                    .findFirst();
         }
 
         private void trackUser(String userId) {
