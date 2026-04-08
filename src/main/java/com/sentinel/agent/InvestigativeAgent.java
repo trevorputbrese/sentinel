@@ -25,19 +25,26 @@ import java.util.regex.Pattern;
  * Spring AI investigative agent for insider threat analysis against the
  * Greenplum Gold layer ({@code insider_threat_gold.employee_risk_features}).
  *
- * <p>Uses the <b>ToolCalling pattern</b>: the LLM (VCF 9 Private AI, configured via
- * {@code spring.ai.ollama.*}) calls tools autonomously. Each tool reads from the
- * active {@link EmployeeRiskWindow} dataset (Gold or CSV fallback).
- *
- * <h3>Available tools</h3>
+ * <p>Uses a <b>two-phase pattern</b> compatible with models that do not support
+ * the tool-calling API (e.g. {@code gemma3:4b} on Tanzu GenAI):
  * <ol>
- *   <li>{@code getEmployeeProfile} — identity, tier, cluster, cross-domain count, window date</li>
- *   <li>{@code getPhysicalAccessSignals} — badge swipes, after-hours PACS, impossible travel</li>
- *   <li>{@code getNetworkSignals} — VPN anomaly, after-hours network</li>
- *   <li>{@code getExfiltrationSignals} — USB score, file movement, cloud upload</li>
- *   <li>{@code getCommunicationsSignals} — comms volume delta, external comms ratio</li>
- *   <li>{@code getBehavioralSignals} — sentiment trend, clearance anomaly</li>
- *   <li>{@code getAnomalyScore} — final MADlib score, percentile, tier, lineage (call last)</li>
+ *   <li><b>Data collection phase</b> — all 7 signal tools are called in Java
+ *       in protocol order, producing a structured evidence block.</li>
+ *   <li><b>Reasoning phase</b> — the evidence block is sent to the LLM in a
+ *       single plain-text prompt; the LLM produces a narrative conclusion.</li>
+ * </ol>
+ * When no {@link ChatClient} is available, the rule-based fallback synthesises
+ * a conclusion from the anomaly score without an LLM call.
+ *
+ * <h3>Signal domains collected</h3>
+ * <ol>
+ *   <li>Employee profile — tier, cluster, cross-domain count, window date</li>
+ *   <li>Physical access — badge swipes, after-hours PACS, impossible travel</li>
+ *   <li>Network — VPN anomaly, after-hours network</li>
+ *   <li>Exfiltration — USB, file movement, cloud upload</li>
+ *   <li>Communications — volume delta, external comms ratio</li>
+ *   <li>Behavioral — sentiment trend, clearance anomaly flag</li>
+ *   <li>Anomaly score — MADlib k-means score, percentile, tier, model run ID</li>
  * </ol>
  */
 @Service
@@ -47,28 +54,20 @@ public class InvestigativeAgent {
 
     private static final String SYSTEM_PROMPT = """
             You are a security analyst for a federal Insider Threat Program operating on \
-            sovereign AI infrastructure (VCF 9 Private AI). Your mission is to investigate \
-            an employee record for insider threat indicators using MADlib-scored Gold layer \
-            signals from the Greenplum Lakehouse.
+            sovereign AI infrastructure (VCF 9 Private AI). \
+            You will be given pre-collected signal data from the Greenplum Gold layer \
+            for a specific employee. Your task is to reason over this data and produce a \
+            concise, evidence-based investigation conclusion.
 
-            Investigation protocol — follow this order:
-            1. Call getEmployeeProfile to establish the subject's risk tier and cluster context.
-            2. Call getPhysicalAccessSignals to assess badge and travel anomalies.
-            3. Call getNetworkSignals to review VPN and after-hours network activity.
-            4. Call getExfiltrationSignals to check data movement via USB, file, and cloud channels.
-            5. Call getCommunicationsSignals to assess external communication patterns.
-            6. Call getBehavioralSignals to review sentiment and clearance anomalies.
-            7. Call getAnomalyScore to retrieve the final MADlib anomaly score and lineage.
+            Your conclusion must state:
+            (a) which signal domains show anomalous activity and why they are significant,
+            (b) the final MADlib anomaly score and percentile rank,
+            (c) a recommended next action: escalate to CISO, increase monitoring, or no action required.
 
-            After all tool calls, provide a concise, evidence-based conclusion stating: \
-            (a) which signal domains triggered and why they are significant, \
-            (b) the final anomaly score and percentile rank, and \
-            (c) a recommended next action \
-            (e.g. escalate to CISO, continue monitoring, no action required).
-
-            Be specific. Reference actual data from tool results. Do not fabricate or infer \
-            information not present in tool results. Note that scores come from MADlib k-means \
-            anomaly detection — they represent statistical deviation, not rule violations.
+            Rules:
+            - Reference actual values from the data provided. Do not fabricate numbers.
+            - Scores are statistical deviation from k-means cluster norms, not rule violations.
+            - Be concise. Three to five paragraphs maximum.
             """;
 
     private final ChatClient chatClient;   // null when GenAI endpoint is not configured
@@ -107,46 +106,8 @@ public class InvestigativeAgent {
         List<String> steps = new ArrayList<>();
         InvestigativeTools tools = new InvestigativeTools(steps, ingestionService, riskScoringService);
 
-        String conclusion;
-        if (chatClient == null) {
-            log.debug("No ChatClient — running rule-based fallback for prompt: {}", prompt);
-            String userId = extractUserIdFallback(prompt);
-            conclusion = runRuleBasedAssessment(userId, tools);
-        } else {
-            try {
-                conclusion = chatClient.prompt()
-                        .system(SYSTEM_PROMPT)
-                        .user(prompt)
-                        .tools(tools)
-                        .call()
-                        .content();
-            } catch (Exception ex) {
-                log.warn("LLM endpoint unavailable ({}), running rule-based fallback", ex.getMessage());
-                String userId = extractUserIdFallback(prompt);
-                conclusion = runRuleBasedAssessment(userId, tools);
-            }
-        }
-
-        String userId = tools.investigatedUserId != null
-                ? tools.investigatedUserId
-                : extractUserIdFallback(prompt);
-
-        AgentReport report = new AgentReport(
-                userId,
-                tools.calculatedRiskScore,
-                Collections.unmodifiableList(steps),
-                conclusion
-        );
-
-        log.info("Investigation complete — userId={}, score={}", userId, tools.calculatedRiskScore);
-        return report;
-    }
-
-    /**
-     * Fallback when the LLM endpoint is unreachable. Calls all seven tools in
-     * protocol order then synthesises a conclusion from the anomaly score.
-     */
-    private String runRuleBasedAssessment(String userId, InvestigativeTools tools) {
+        // Phase 1 — collect all signal data in Java (works with any model)
+        String userId = extractUserIdFallback(prompt);
         tools.getEmployeeProfile(userId);
         tools.getPhysicalAccessSignals(userId);
         tools.getNetworkSignals(userId);
@@ -155,6 +116,47 @@ public class InvestigativeAgent {
         tools.getBehavioralSignals(userId);
         tools.getAnomalyScore(userId);
 
+        // Phase 2 — reasoning: LLM narrative or rule-based fallback
+        String conclusion;
+        if (chatClient == null) {
+            log.debug("No ChatClient — using rule-based conclusion");
+            conclusion = ruleBasedConclusion(tools);
+        } else {
+            String evidenceBlock = String.join("\n", steps);
+            String userMessage = "Employee under investigation: " + userId + "\n\n"
+                    + "Collected signal data:\n" + evidenceBlock + "\n\n"
+                    + "Provide your investigation conclusion.";
+            try {
+                conclusion = chatClient.prompt()
+                        .system(SYSTEM_PROMPT)
+                        .user(userMessage)
+                        .call()
+                        .content();
+                log.info("LLM reasoning complete for userId={}", userId);
+            } catch (Exception ex) {
+                log.warn("LLM reasoning failed ({}), using rule-based conclusion", ex.getMessage());
+                conclusion = ruleBasedConclusion(tools);
+            }
+        }
+
+        String resolvedUserId = tools.investigatedUserId != null ? tools.investigatedUserId : userId;
+
+        AgentReport report = new AgentReport(
+                resolvedUserId,
+                tools.calculatedRiskScore,
+                Collections.unmodifiableList(steps),
+                conclusion
+        );
+
+        log.info("Investigation complete — userId={}, score={}", resolvedUserId, tools.calculatedRiskScore);
+        return report;
+    }
+
+    /**
+     * Rule-based conclusion used when no LLM is available. Signal data has already
+     * been collected into {@code tools} by the phase-1 collection step.
+     */
+    private String ruleBasedConclusion(InvestigativeTools tools) {
         double score = tools.calculatedRiskScore;
         String tier  = score > 0.6 ? "HIGH" : score > 0.3 ? "MEDIUM" : "LOW";
         String action = score > 0.6
@@ -164,7 +166,7 @@ public class InvestigativeAgent {
                 : "No immediate action required. Continue routine monitoring per policy.";
 
         return String.format(
-                "Rule-based assessment (Private AI endpoint offline — Phase 1 mode).\n\n"
+                "Rule-based assessment (LLM endpoint not available).\n\n"
                 + "Risk classification: %s  |  Anomaly score = %.0f / 100\n\n"
                 + "Signal data collected across all seven investigation domains "
                 + "(profile, physical access, network, exfiltration, communications, "
