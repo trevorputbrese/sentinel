@@ -34,6 +34,12 @@ public record EmployeeRiskWindow(
         LocalDate windowEndDate,
         LocalDate windowStartDate,
 
+        // ── HR profile (populated from CSV; empty for Gold-only records) ──────
+        String department,
+        String position,
+        double seniorityYears,
+        boolean contractor,
+
         // ── MADlib anomaly output ─────────────────────────────────────────────
         double anomalyScore,          // [0.0, 1.0] — do not recompute from Gold
         double anomalyPercentile,     // [0.0, 100.0] — percentile rank within window

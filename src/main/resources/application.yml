@@ -43,6 +43,10 @@ spring:
       base-url: ${vcap.services.sentinel-llm.credentials.url:}
       api-key: ${vcap.services.sentinel-llm.credentials.api-key:local-placeholder}
       chat:
+        # chat.base-url is set at runtime by GenAIChatCfEnvProcessor on CF.
+        # Locally it falls back to http://localhost:0 so the bean initialises;
+        # actual calls fail fast and InvestigativeAgent falls back to rule-based mode.
+        base-url: ${vcap.services.sentinel-llm.credentials.url:http://localhost:0}
         options:
           model: ${vcap.services.sentinel-llm.credentials.model:gemma3-4b}
           temperature: 0.3

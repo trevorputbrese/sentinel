@@ -227,10 +227,14 @@ public class InvestigativeAgent {
 
             EmployeeRiskWindow e = w.get();
             return step(String.format(
-                    "[PROFILE] Profile — id: %s | anomaly_tier: %s | cluster_id: %d "
-                            + "| cross_domain_anomaly_count: %d | window_end_date: %s",
-                    e.employeeId(), e.anomalyTier(), e.clusterId(),
-                    e.crossDomainAnomalyCount(), e.windowEndDate()));
+                    "[PROFILE] Profile — id: %s | department: %s | position: %s "
+                            + "| seniority_years: %.0f | contractor: %b "
+                            + "| anomaly_tier: %s | cross_domain_anomaly_count: %d | window_end_date: %s",
+                    e.employeeId(),
+                    e.department().isEmpty() ? "N/A" : e.department(),
+                    e.position().isEmpty()   ? "N/A" : e.position(),
+                    e.seniorityYears(), e.contractor(),
+                    e.anomalyTier(), e.crossDomainAnomalyCount(), e.windowEndDate()));
         }
 
         @Tool(description = "Retrieve physical access control signals: badge swipes outlier score, "

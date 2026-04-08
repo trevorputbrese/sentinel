@@ -14,23 +14,27 @@
 const CAT_META = {
   PROFILE: {
     label: 'Profile', icon: '👤', color: '#2563eb', bg: '#eff6ff',
-    keys: ['dept','campus','position','seniority_years','contractor','classification','origin'],
+    keys: ['department','position','seniority_years','contractor','anomaly_tier'],
+  },
+  PHYSICAL_ACCESS: {
+    label: 'Physical Access', icon: '🏢', color: '#d97706', bg: '#fffbeb',
+    keys: ['badge_swipes_outlier','after_hours_pacs_score','impossible_travel_flag'],
+  },
+  NETWORK: {
+    label: 'Network', icon: '🌐', color: '#7c3aed', bg: '#f5f3ff',
+    keys: ['vpn_anomaly_score','after_hours_network_score'],
   },
   EXFILTRATION: {
     label: 'Exfiltration Indicators', icon: '⚠️', color: '#dc2626', bg: '#fef2f2',
-    keys: ['total_files_burned','burned_from_other','total_printed_pages','printed_off_hours'],
+    keys: ['usb_exfiltration_score','file_movement_outlier','cloud_upload_outlier'],
   },
-  ACCESS: {
-    label: 'Access Patterns', icon: '🏢', color: '#d97706', bg: '#fffbeb',
-    keys: ['num_entries','num_unique_campus','late_exit_flag','entry_during_weekend'],
+  COMMUNICATIONS: {
+    label: 'Communications', icon: '📡', color: '#0891b2', bg: '#ecfeff',
+    keys: ['comms_volume_delta','external_comms_ratio'],
   },
-  TRAVEL: {
-    label: 'Travel Risk', icon: '✈️', color: '#7c3aed', bg: '#f5f3ff',
-    keys: ['is_abroad','trip_day_number','hostility_country_level'],
-  },
-  PERSONAL: {
-    label: 'Personal Factors', icon: '🔒', color: '#ea580c', bg: '#fff7ed',
-    keys: ['has_foreign_citizenship','has_criminal_record','has_medical_history'],
+  BEHAVIORAL: {
+    label: 'Behavioral', icon: '🧠', color: '#ea580c', bg: '#fff7ed',
+    keys: ['sentiment_trend','clearance_anomaly_flag'],
   },
   RISK_SCORE: {
     label: 'Risk Score', icon: '📊', color: '#374151', bg: '#f9fafb', keys: [],
@@ -38,24 +42,34 @@ const CAT_META = {
 };
 
 const KV_LABELS = {
-  dept: 'Department',          campus: 'Campus',           position: 'Position',
-  seniority_years: 'Seniority', contractor: 'Employment',  classification: 'Clearance Level',
-  origin: 'Country of Origin',
-  total_files_burned: 'Files Burned',  burned_from_other: 'From External Source',
-  total_printed_pages: 'Pages Printed', printed_off_hours: 'Printed Off-Hours',
-  num_entries: 'Building Entries',     num_unique_campus: 'Unique Campuses',
-  late_exit_flag: 'Late Exit',         entry_during_weekend: 'Weekend Entry',
-  is_abroad: 'Currently Abroad',       trip_day_number: 'Trip Day',
-  hostility_country_level: 'Hostility Level',
-  has_foreign_citizenship: 'Foreign Citizenship',
-  has_criminal_record: 'Criminal Record',
-  has_medical_history: 'Medical History',
+  // Profile
+  department:              'Department',
+  position:                'Position',
+  seniority_years:         'Seniority',
+  contractor:              'Employment',
+  anomaly_tier:            'Anomaly Tier',
+  // Physical Access
+  badge_swipes_outlier:    'Badge Swipes Outlier',
+  after_hours_pacs_score:  'After-Hours PACS Score',
+  impossible_travel_flag:  'Impossible Travel',
+  // Network
+  vpn_anomaly_score:       'VPN Anomaly Score',
+  after_hours_network_score: 'After-Hours Network Score',
+  // Exfiltration
+  usb_exfiltration_score:  'USB Exfiltration Score',
+  file_movement_outlier:   'File Movement Outlier',
+  cloud_upload_outlier:    'Cloud Upload Outlier',
+  // Communications
+  comms_volume_delta:      'Comms Volume Delta',
+  external_comms_ratio:    'External Comms Ratio',
+  // Behavioral
+  sentiment_trend:         'Sentiment Trend',
+  clearance_anomaly_flag:  'Clearance Anomaly',
 };
 
 // Keys whose "true" value indicates a risk signal (shown in amber)
 const RISK_BOOL_KEYS = new Set([
-  'late_exit_flag','entry_during_weekend','is_abroad',
-  'has_foreign_citizenship','has_criminal_record','has_medical_history',
+  'impossible_travel_flag','clearance_anomaly_flag','contractor',
 ]);
 
 // Max weight per signal — mirrors application.yml values, used only for bar display
@@ -133,17 +147,28 @@ function tierLabel(tier) {
 }
 
 function formatValue(key, val) {
-  if (key === 'contractor') return val === 'true' ? 'Contractor' : 'Staff';
+  if (key === 'contractor') {
+    const isContractor = val === 'true' || val === true;
+    return isContractor
+      ? <span className="kv-bool kv-bool-flag">Contractor</span>
+      : 'Staff';
+  }
   if (key === 'seniority_years') return parseFloat(val || 0).toFixed(0) + ' yrs';
-  if (key === 'hostility_country_level') {
-    const n = parseInt(val, 10);
-    return n === 0 ? 'None (0)' : `Level ${n}`;
+  if (key === 'anomaly_tier') {
+    const t = (val || '').toUpperCase();
+    const cls = t === 'HIGH' ? 'kv-bool-flag' : t === 'MEDIUM' ? 'kv-bool-warn' : 'kv-bool-clear';
+    return <span className={`kv-bool ${cls}`}>● {val}</span>;
   }
   if (RISK_BOOL_KEYS.has(key)) {
     const yes = val === 'true' || val === true;
     return yes
       ? <span className="kv-bool kv-bool-flag">● Yes</span>
       : <span className="kv-bool kv-bool-clear">No</span>;
+  }
+  // Numeric score fields — show as decimal
+  if (key.endsWith('_score') || key.endsWith('_outlier') || key.endsWith('_ratio') || key.endsWith('_delta') || key.endsWith('_trend')) {
+    const n = parseFloat(val);
+    return isNaN(n) ? (val || '—') : n.toFixed(3);
   }
   return val || '—';
 }
@@ -366,8 +391,8 @@ function AgentReasoningFeed({ userId }) {
                       streamErr ? 'Error'            : 'Complete';
 
   // Subject stats derived from PROFILE step
-  const stats = profile.dept ? [
-    { label: 'Dept',     value: profile.dept },
+  const stats = profile.department ? [
+    { label: 'Dept',     value: profile.department },
     { label: 'Position', value: profile.position },
     { label: 'Seniority',value: profile.seniority_years ? parseFloat(profile.seniority_years).toFixed(0) + ' yrs' : '—' },
     { label: 'Status',   value: profile.contractor === 'true' ? 'Contractor' : 'Staff' },
@@ -410,14 +435,15 @@ function AgentReasoningFeed({ userId }) {
         )}
       </div>
 
-      {/* ── Category cards ── */}
+      {/* ── Category cards — appear sequentially as SSE steps arrive ── */}
       <div className="inv-cards-scroll" ref={scrollRef}>
-        {parsedSteps.PROFILE      && <CategoryCard category="PROFILE"      data={parsedSteps.PROFILE}      />}
-        {parsedSteps.EXFILTRATION && <CategoryCard category="EXFILTRATION" data={parsedSteps.EXFILTRATION} />}
-        {parsedSteps.ACCESS       && <CategoryCard category="ACCESS"       data={parsedSteps.ACCESS}       />}
-        {parsedSteps.TRAVEL       && <CategoryCard category="TRAVEL"       data={parsedSteps.TRAVEL}       />}
-        {parsedSteps.PERSONAL     && <CategoryCard category="PERSONAL"     data={parsedSteps.PERSONAL}     />}
-        {parsedSteps.RISK_SCORE   && (
+        {parsedSteps.PROFILE         && <CategoryCard category="PROFILE"         data={parsedSteps.PROFILE}         />}
+        {parsedSteps.PHYSICAL_ACCESS && <CategoryCard category="PHYSICAL_ACCESS" data={parsedSteps.PHYSICAL_ACCESS} />}
+        {parsedSteps.NETWORK         && <CategoryCard category="NETWORK"         data={parsedSteps.NETWORK}         />}
+        {parsedSteps.EXFILTRATION    && <CategoryCard category="EXFILTRATION"    data={parsedSteps.EXFILTRATION}    />}
+        {parsedSteps.COMMUNICATIONS  && <CategoryCard category="COMMUNICATIONS"  data={parsedSteps.COMMUNICATIONS}  />}
+        {parsedSteps.BEHAVIORAL      && <CategoryCard category="BEHAVIORAL"      data={parsedSteps.BEHAVIORAL}      />}
+        {parsedSteps.RISK_SCORE      && (
           <RiskScoreCard data={parsedSteps.RISK_SCORE} tier={tier} score={computedScore} />
         )}
         {active    && <LoadingCard />}

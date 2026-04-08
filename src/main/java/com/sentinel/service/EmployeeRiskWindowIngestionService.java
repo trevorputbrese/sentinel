@@ -128,6 +128,10 @@ public class EmployeeRiskWindowIngestionService {
                         rs.getString("employee_id"),
                         rs.getDate("window_end_date").toLocalDate(),
                         rs.getDate("window_start_date").toLocalDate(),
+                        "",    // department — not in Gold table
+                        "",    // position   — not in Gold table
+                        0.0,   // seniorityYears — not in Gold table
+                        false, // contractor — not in Gold table
                         rs.getDouble("anomaly_score"),
                         rs.getDouble("anomaly_percentile"),
                         rs.getString("anomaly_tier"),
@@ -181,6 +185,11 @@ public class EmployeeRiskWindowIngestionService {
 
     private EmployeeRiskWindow mapCsvRow(int rowIndex, Map<String, String> row) {
         // Best-effort signal mapping from Kaggle 22-col schema → EmployeeRiskWindow
+        String department    = str(row, "employee_department");
+        String position      = str(row, "employee_position");
+        double seniorityYears = doubleVal(row, "employee_seniority_years");
+        boolean contractor   = bool(row, "is_contractor");
+
         int filesBurned  = intVal(row, "total_files_burned");
         boolean lateExit = bool(row, "late_exit_flag");
         boolean weekend  = bool(row, "entry_during_weekend");
@@ -223,6 +232,10 @@ public class EmployeeRiskWindowIngestionService {
                 String.valueOf(rowIndex),          // employeeId
                 today,                             // windowEndDate
                 today.minusDays(6),                // windowStartDate (7-day window)
+                department,                        // department
+                position,                          // position
+                seniorityYears,                    // seniorityYears
+                contractor,                        // contractor
                 anomalyScore,                      // anomalyScore — Rs formula fallback
                 0.0,                               // anomalyPercentile — unavailable from CSV
                 tier,                              // anomalyTier
@@ -254,6 +267,12 @@ public class EmployeeRiskWindowIngestionService {
 
     private boolean bool(Map<String, String> row, String col) {
         return "1".equals(str(row, col));
+    }
+
+    private double doubleVal(Map<String, String> row, String col) {
+        String v = str(row, col);
+        if (v.isEmpty()) return 0.0;
+        try { return Double.parseDouble(v); } catch (NumberFormatException e) { return 0.0; }
     }
 
     private int intVal(Map<String, String> row, String col) {
