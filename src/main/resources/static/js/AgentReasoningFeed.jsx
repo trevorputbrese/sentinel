@@ -396,12 +396,10 @@ function AgentReasoningFeed({ userId }) {
   const [streamErr,   setStreamErr]   = React.useState(null);
   const scrollRef = React.useRef(null);
 
-  // Auto-scroll to bottom as content arrives
+  // Scroll to top whenever a new investigation starts
   React.useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [parsedSteps, active, conclusion]);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [userId]);
 
   // SSE connection — reset and reconnect whenever userId changes
   React.useEffect(() => {
