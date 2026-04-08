@@ -107,32 +107,65 @@ function parsePipeKV(text) {
   return result;
 }
 
-// "RiskScore[user=42, ..., score=0.25, ..., signals={k=v, ...}]"
+// "RiskScore[user=42, ..., score=0.25, percentile=98.9, tier=HIGH, ..., signals={k=v, ...}]"
 function parseRiskScore(text) {
   const sm = text.match(/score=([0-9.]+)/);
-  const gm = text.match(/signals=\{([^}]+)\}/);
-  const score = sm ? parseFloat(sm[1]) : 0;
+  const pm = text.match(/percentile=([0-9.]+)/);
+  const score      = sm ? parseFloat(sm[1]) : 0;
+  const percentile = pm ? parseFloat(pm[1]) : undefined;
   const signals = {};
+  const gm = text.match(/signals=\{([^}]+)\}/);
   if (gm) {
     gm[1].split(',').forEach(p => {
       const [k, v] = p.trim().split('=');
       if (k && v !== undefined) signals[k.trim()] = parseFloat(v.trim());
     });
   }
-  return { score, signals };
+  return { score, percentile, signals };
+}
+
+// Splits "**bold** text" into React nodes with <strong> where needed
+function renderBoldMarkdown(text) {
+  if (!text || !text.includes('**')) return text;
+  return text.split(/\*\*(.+?)\*\*/g).map((part, i) =>
+    i % 2 === 1 ? <strong key={i}>{part}</strong> : part
+  );
+}
+
+// Splits narrative into paragraphs at topic-sentence boundaries
+function splitIntoParagraphs(text) {
+  if (!text) return [];
+  const parts = text
+    .split(/(?<=[.!?]\s{1,2})(?=(?:The\s+\w+\s+domain|Further\b|While\b|The\s+final\b|Given\b))/g)
+    .map(s => s.trim())
+    .filter(Boolean);
+  return parts.length > 1 ? parts : [text.trim()];
 }
 
 // Splits conclusion text into { body, action }
 function parseConclusion(text) {
   if (!text) return { body: '', action: '' };
-  const actionMatch = text.match(/Recommended action:\s*(.+)/i);
-  const action = actionMatch ? actionMatch[1].trim() : '';
-  const body = text
-    .replace(/Recommended action:.*$/im, '')
+  let cleaned = text
     .replace(/^Rule-based assessment[^\n]*\n*/im, '')
     .replace(/^Risk classification:[^\n]*\n*/im, '')
     .trim();
-  return { body, action };
+
+  // Prefer explicit "Recommended action:" label
+  const labelMatch = cleaned.match(/Recommended action:\s*(.+)/i);
+  let action = '';
+  if (labelMatch) {
+    action = labelMatch[1].trim();
+    cleaned = cleaned.replace(/Recommended action:.*$/im, '').trim();
+  } else {
+    // Fall back to detecting any sentence containing recommend/escalat
+    const sentences = cleaned.match(/[^.!?]+[.!?]+/g) || [];
+    const idx = sentences.findIndex(s => /recommend|escalat/i.test(s));
+    if (idx >= 0) {
+      action = sentences[idx].trim();
+      cleaned = cleaned.replace(action, '').trim();
+    }
+  }
+  return { body: cleaned, action };
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -258,11 +291,14 @@ function RiskScoreCard({ data, tier, score }) {
   );
 }
 
-function AssessmentCard({ conclusion, tier }) {
+function AssessmentCard({ conclusion, tier, riskData }) {
   const { body, action } = parseConclusion(conclusion);
   const t = tier || 'low';
   const headerColor = t === 'high' ? 'var(--risk-high)' : t === 'med' ? 'var(--risk-med)' : 'var(--risk-low)';
   const headerBg    = t === 'high' ? 'var(--risk-high-bg)' : t === 'med' ? 'var(--risk-med-bg)' : 'var(--risk-low-bg)';
+
+  const showStatLine = riskData?.percentile !== undefined;
+  const paragraphs   = splitIntoParagraphs(body);
 
   return (
     <div className="inv-card" style={{ borderLeftColor: headerColor }}>
@@ -271,13 +307,53 @@ function AssessmentCard({ conclusion, tier }) {
         <span className="inv-card-label" style={{ color: headerColor }}>Assessment</span>
       </div>
       <div className="inv-card-body">
-        {body ? <p className="assessment-body">{body}</p> : null}
-        {action ? (
+
+        {/* MADlib stat line */}
+        {showStatLine && (
+          <div className={`assessment-stat-line stat-${t}`}>
+            <span>MADlib Score: <strong>{riskData.score.toFixed(3)}</strong></span>
+            <span className="stat-pipe">|</span>
+            <span><strong>{riskData.percentile.toFixed(1)}th</strong> Percentile</span>
+            {t === 'high' && (
+              <>
+                <span className="stat-pipe">|</span>
+                <span className="stat-escalation">⬆ CISO Escalation</span>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Narrative — split into paragraphs with bold markdown */}
+        {paragraphs.map((para, i) => (
+          <p key={i} className="assessment-para">{renderBoldMarkdown(para)}</p>
+        ))}
+
+        {/* Recommendation callout */}
+        {action && (
           <div className={`assessment-action-box action-${t}`}>
             <span className="assessment-action-label">Recommended Action</span>
-            {action}
+            <strong>{renderBoldMarkdown(action)}</strong>
           </div>
-        ) : null}
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AssessmentPlaceholder() {
+  return (
+    <div className="inv-card assessment-placeholder">
+      <div className="inv-card-header" style={{ background: '#f9fafb' }}>
+        <span className="inv-card-icon">📋</span>
+        <span className="inv-card-label" style={{ color: '#6b7280' }}>Assessment</span>
+      </div>
+      <div className="inv-card-body">
+        <div className="assessment-analyzing">
+          <span className="assessment-analyzing-dot" />
+          <span className="assessment-analyzing-dot" />
+          <span className="assessment-analyzing-dot" />
+          <span className="assessment-analyzing-text">gemma3-4b is reasoning…</span>
+        </div>
       </div>
     </div>
   );
@@ -435,8 +511,16 @@ function AgentReasoningFeed({ userId }) {
         )}
       </div>
 
-      {/* ── Category cards — appear sequentially as SSE steps arrive ── */}
+      {/* ── Cards scroll ── */}
       <div className="inv-cards-scroll" ref={scrollRef}>
+
+        {/* Assessment — top of panel; placeholder while LLM runs, narrative when complete */}
+        {conclusion
+          ? <AssessmentCard conclusion={conclusion} tier={tier} riskData={parsedSteps.RISK_SCORE} />
+          : active && <AssessmentPlaceholder />
+        }
+
+        {/* Signal cards — stream in sequentially as supporting evidence */}
         {parsedSteps.PROFILE         && <CategoryCard category="PROFILE"         data={parsedSteps.PROFILE}         />}
         {parsedSteps.PHYSICAL_ACCESS && <CategoryCard category="PHYSICAL_ACCESS" data={parsedSteps.PHYSICAL_ACCESS} />}
         {parsedSteps.NETWORK         && <CategoryCard category="NETWORK"         data={parsedSteps.NETWORK}         />}
@@ -446,9 +530,7 @@ function AgentReasoningFeed({ userId }) {
         {parsedSteps.RISK_SCORE      && (
           <RiskScoreCard data={parsedSteps.RISK_SCORE} tier={tier} score={computedScore} />
         )}
-        {active    && <LoadingCard />}
         {streamErr && <ErrorCard message={streamErr} />}
-        {conclusion && <AssessmentCard conclusion={conclusion} tier={tier} />}
         <div style={{ height: 8 }} />
       </div>
     </div>
