@@ -177,8 +177,10 @@ public class InvestigativeAgent {
     }
 
     private String extractUserIdFallback(String prompt) {
+        // Match "user <id>" or "employee <id>" — not verbs like "investigate"
+        // which would capture the next word ("user") rather than the actual ID.
         Matcher m = Pattern.compile(
-                "(?:investigate|analyze|analyse|report on|employee|user|id)\\s+(\\S+)",
+                "(?:user|employee)\\s+(\\S+)",
                 Pattern.CASE_INSENSITIVE
         ).matcher(prompt);
         return m.find() ? m.group(1) : "unknown";

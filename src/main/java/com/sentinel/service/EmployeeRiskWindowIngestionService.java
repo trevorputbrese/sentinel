@@ -23,6 +23,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Loads {@link EmployeeRiskWindow} records from the Greenplum Gold layer
@@ -54,6 +55,8 @@ public class EmployeeRiskWindowIngestionService {
     @Value("${sentinel.data.gold-table:employee_risk_features}")
     private String goldTable;
 
+    private static final long CACHE_TTL_MS = 5 * 60 * 1000L; // 5 minutes
+
     private final ResourceLoader resourceLoader;
     private final RiskWeightsProperties props;
 
@@ -61,6 +64,10 @@ public class EmployeeRiskWindowIngestionService {
     @Autowired(required = false)
     @Qualifier("greenplumJdbcTemplate")
     private JdbcTemplate jdbcTemplate;
+
+    // Simple TTL cache — avoids repeated Greenplum timeout + CSV reload per request
+    private final AtomicReference<List<EmployeeRiskWindow>> cache = new AtomicReference<>();
+    private volatile long cacheLoadedAt = 0L;
 
     public EmployeeRiskWindowIngestionService(ResourceLoader resourceLoader,
                                               RiskWeightsProperties props) {
@@ -77,12 +84,22 @@ public class EmployeeRiskWindowIngestionService {
      * @throws IOException if the CSV source cannot be read
      */
     public List<EmployeeRiskWindow> load() throws IOException {
+        List<EmployeeRiskWindow> cached = cache.get();
+        if (cached != null && (System.currentTimeMillis() - cacheLoadedAt) < CACHE_TTL_MS) {
+            log.debug("Returning cached EmployeeRiskWindows ({} records)", cached.size());
+            return cached;
+        }
+        List<EmployeeRiskWindow> fresh;
         if (jdbcTemplate != null) {
             log.info("GP_HOST detected — loading EmployeeRiskWindows from Greenplum Gold layer");
-            return loadFromGreenplum();
+            fresh = loadFromGreenplum();
+        } else {
+            log.debug("No DataSource available — loading from CSV: {}", csvPath);
+            fresh = loadFromCsv();
         }
-        log.debug("No DataSource available — loading from CSV: {}", csvPath);
-        return loadFromCsv();
+        cache.set(fresh);
+        cacheLoadedAt = System.currentTimeMillis();
+        return fresh;
     }
 
     // ── Greenplum path ────────────────────────────────────────────────────────
