@@ -18,6 +18,7 @@ spring:
       - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration
 
   # ── Phase 2/3 — Greenplum / PXF datasource ───────────────────────────────
   # DataSourceAutoConfiguration remains excluded; DataSourceConfig creates the
