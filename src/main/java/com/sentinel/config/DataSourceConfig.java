@@ -21,7 +21,7 @@ import javax.sql.DataSource;
  * so Phase 1 startup is never disrupted by a missing database.
  */
 @Configuration
-@ConditionalOnExpression("#{environment['GP_HOST'] != null}")
+@ConditionalOnExpression("#{systemEnvironment['GP_HOST'] != null}")
 public class DataSourceConfig {
 
     @Bean
@@ -41,6 +41,7 @@ public class DataSourceConfig {
         ds.setDriverClassName(driverClassName);
         ds.setMaximumPoolSize(maxPoolSize);
         ds.setConnectionTimeout(connectionTimeout);
+        ds.setInitializationFailTimeout(-1); // don't crash at startup if Greenplum is unreachable
         ds.setPoolName("sentinel-greenplum-pool");
         return ds;
     }

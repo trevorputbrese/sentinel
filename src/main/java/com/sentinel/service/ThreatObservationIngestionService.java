@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
@@ -97,7 +98,16 @@ public class ThreatObservationIngestionService {
 
     // ── Greenplum path ────────────────────────────────────────────────────────
 
-    private List<ThreatObservation> loadFromGreenplum() {
+    private List<ThreatObservation> loadFromGreenplum() throws IOException {
+        try {
+            return loadFromGreenplumInternal();
+        } catch (DataAccessException e) {
+            log.warn("Greenplum query failed ({}), falling back to CSV", e.getMostSpecificCause().getMessage());
+            return loadFromCsv();
+        }
+    }
+
+    private List<ThreatObservation> loadFromGreenplumInternal() {
         List<ThreatObservation> results = jdbcTemplate.query(GREENPLUM_QUERY, (rs, rowNum) ->
                 new ThreatObservation(
                         rowNum + 1,
@@ -198,8 +208,13 @@ public class ThreatObservationIngestionService {
         try {
             return Integer.parseInt(v);
         } catch (NumberFormatException e) {
-            log.warn("Non-integer value '{}' in column '{}' at row — defaulting to 0", v, col);
-            return 0;
+            // CSV stores some integer columns as floats (e.g. "0.0") — parse via double
+            try {
+                return (int) Double.parseDouble(v);
+            } catch (NumberFormatException ex) {
+                log.warn("Unparseable value '{}' in column '{}' — defaulting to 0", v, col);
+                return 0;
+            }
         }
     }
 

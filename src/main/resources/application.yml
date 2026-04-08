@@ -65,6 +65,9 @@ management:
   endpoint:
     health:
       show-details: always
+  health:
+    db:
+      enabled: false   # DataSource health excluded — Greenplum may be unreachable in Phase 1 CSV mode
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging:
