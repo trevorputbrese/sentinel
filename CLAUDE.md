@@ -66,3 +66,11 @@ Where:
 - No hardcoded model names (use application.yml: spring.ai.model.chat=...)
 - No synchronous blocking calls in agent reasoning — use reactive/async patterns
 - No cloud LLM endpoints in any configuration file
+
+## Data Contract — Gold Layer (Phase 3)
+- Source: insider_threat_gold.employee_risk_features
+- Grain: employee_id + window_end_date (7-day rolling window)
+- Anomaly scoring: MADlib k-means — do not recompute in app
+- Always query most recent window_end_date only for heatmap
+- CSV fallback active when GP_HOST not set (modelRunId = "csv-fallback-v1")
+- Do NOT query Bronze or Silver tables from the application

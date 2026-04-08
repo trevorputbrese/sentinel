@@ -43,8 +43,20 @@ sentinel:
     observations:
       path: classpath:data/insider_threat_clean_dataset.csv
 
+  # ── Gold layer (Phase 3) ──────────────────────────────────────────────────
+  # Source table for EmployeeRiskWindowIngestionService when GP_HOST is set.
+  # Grain: employee_id + window_end_date (7-day rolling window).
+  # Anomaly scoring is performed by the MADlib k-means pipeline — do not
+  # recompute scores in application code when consuming from Gold.
+  data:
+    gold-schema: insider_threat_gold
+    gold-table: employee_risk_features
+    use-latest-window-only: true
+    csv-fallback-enabled: true
+
   # ── Risk scoring weights (Rs formula) ─────────────────────────────────────
-  # Signals derived from ThreatObservation columns — see RiskScoringService.
+  # Used only for CSV fallback path — Gold data bypasses this formula entirely.
+  # Signals map to EmployeeRiskWindow fields populated by the CSV ingestion path.
   # Weights must sum to 1.0.
   risk:
     weights:

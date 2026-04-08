@@ -1,10 +1,10 @@
 package com.sentinel.agent;
 
 import com.sentinel.model.AgentReport;
+import com.sentinel.model.EmployeeRiskWindow;
 import com.sentinel.model.RiskScore;
-import com.sentinel.model.ThreatObservation;
+import com.sentinel.service.EmployeeRiskWindowIngestionService;
 import com.sentinel.service.RiskScoringService;
-import com.sentinel.service.ThreatObservationIngestionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -20,25 +20,23 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Spring AI investigative agent for insider threat analysis.
+ * Spring AI investigative agent for insider threat analysis against the
+ * Greenplum Gold layer ({@code insider_threat_gold.employee_risk_features}).
  *
  * <p>Uses the <b>ToolCalling pattern</b>: the LLM (VCF 9 Private AI, configured via
- * {@code spring.ai.ollama.*} in {@code application.yml}) autonomously decides which
- * tools to call and in what order. Each tool reads from the single pre-aggregated
- * {@link ThreatObservation} dataset and appends an observation to the reasoning log.
+ * {@code spring.ai.ollama.*}) calls tools autonomously. Each tool reads from the
+ * active {@link EmployeeRiskWindow} dataset (Gold or CSV fallback).
  *
  * <h3>Available tools</h3>
  * <ol>
- *   <li>{@code getEmployeeProfile} — employment attributes (dept, position, seniority, classification)</li>
- *   <li>{@code getExfiltrationIndicators} — files burned, off-hours printing</li>
- *   <li>{@code getAccessPatterns} — building entries, campus spread, after-hours flags</li>
- *   <li>{@code getTravelRisk} — abroad status, trip days, country hostility level</li>
- *   <li>{@code getPersonalRiskFactors} — criminal record, foreign citizenship, medical history</li>
- *   <li>{@code calculateRiskScore} — final weighted Rs score (always call last)</li>
+ *   <li>{@code getEmployeeProfile} — identity, tier, cluster, cross-domain count, window date</li>
+ *   <li>{@code getPhysicalAccessSignals} — badge swipes, after-hours PACS, impossible travel</li>
+ *   <li>{@code getNetworkSignals} — VPN anomaly, after-hours network</li>
+ *   <li>{@code getExfiltrationSignals} — USB score, file movement, cloud upload</li>
+ *   <li>{@code getCommunicationsSignals} — comms volume delta, external comms ratio</li>
+ *   <li>{@code getBehavioralSignals} — sentiment trend, clearance anomaly</li>
+ *   <li>{@code getAnomalyScore} — final MADlib score, percentile, tier, lineage (call last)</li>
  * </ol>
- *
- * <p>{@link #investigate(String)} returns a {@link Mono} subscribed on
- * {@code Schedulers.boundedElastic()} — the servlet thread is never blocked.
  */
 @Service
 public class InvestigativeAgent {
@@ -46,45 +44,48 @@ public class InvestigativeAgent {
     private static final Logger log = LoggerFactory.getLogger(InvestigativeAgent.class);
 
     private static final String SYSTEM_PROMPT = """
-            You are a security analyst for a federal Insider Threat Program operating on a \
-            sovereign AI infrastructure. Your mission is to investigate an employee record \
-            for insider threat indicators using the tools available to you.
+            You are a security analyst for a federal Insider Threat Program operating on \
+            sovereign AI infrastructure (VCF 9 Private AI). Your mission is to investigate \
+            an employee record for insider threat indicators using MADlib-scored Gold layer \
+            signals from the Greenplum Lakehouse.
 
             Investigation protocol — follow this order:
-            1. Call getEmployeeProfile to establish the employment baseline.
-            2. Call getExfiltrationIndicators to check for data movement via USB or printing.
-            3. Call getAccessPatterns to identify after-hours or anomalous physical access.
-            4. Call getTravelRisk to assess foreign travel exposure.
-            5. Call getPersonalRiskFactors to review adjudication-relevant background factors.
-            6. Call calculateRiskScore to compute the final weighted risk score.
+            1. Call getEmployeeProfile to establish the subject's risk tier and cluster context.
+            2. Call getPhysicalAccessSignals to assess badge and travel anomalies.
+            3. Call getNetworkSignals to review VPN and after-hours network activity.
+            4. Call getExfiltrationSignals to check data movement via USB, file, and cloud channels.
+            5. Call getCommunicationsSignals to assess external communication patterns.
+            6. Call getBehavioralSignals to review sentiment and clearance anomalies.
+            7. Call getAnomalyScore to retrieve the final MADlib anomaly score and lineage.
 
-            After all tool calls are complete, provide a concise, evidence-based conclusion \
-            that states: (a) which signals were triggered and why they are significant, \
-            (b) the final risk score and what it implies, and (c) a recommended next action \
+            After all tool calls, provide a concise, evidence-based conclusion stating: \
+            (a) which signal domains triggered and why they are significant, \
+            (b) the final anomaly score and percentile rank, and \
+            (c) a recommended next action \
             (e.g. escalate to CISO, continue monitoring, no action required).
 
-            Be specific. Reference the actual data returned by the tools. Do not fabricate \
-            or infer information that was not present in tool results.
+            Be specific. Reference actual data from tool results. Do not fabricate or infer \
+            information not present in tool results. Note that scores come from MADlib k-means \
+            anomaly detection — they represent statistical deviation, not rule violations.
             """;
 
     private final ChatClient chatClient;
-    private final ThreatObservationIngestionService observationService;
+    private final EmployeeRiskWindowIngestionService ingestionService;
     private final RiskScoringService riskScoringService;
 
     public InvestigativeAgent(
             ChatClient.Builder chatClientBuilder,
-            ThreatObservationIngestionService observationService,
+            EmployeeRiskWindowIngestionService ingestionService,
             RiskScoringService riskScoringService) {
-        // ChatClient reads spring.ai.ollama.* from application.yml — no hardcoded values
         this.chatClient = chatClientBuilder.build();
-        this.observationService = observationService;
+        this.ingestionService = ingestionService;
         this.riskScoringService = riskScoringService;
     }
 
     /**
-     * Runs a full investigation for the subject described in the natural language prompt.
+     * Runs a full investigation for the subject described in the prompt.
      *
-     * @param prompt e.g. {@code "Investigate employee 42 for potential insider threat"}
+     * @param prompt e.g. {@code "Investigate user 42 for potential insider threat indicators."}
      * @return a {@link Mono} emitting one {@link AgentReport} when complete
      */
     public Mono<AgentReport> investigate(String prompt) {
@@ -96,7 +97,7 @@ public class InvestigativeAgent {
         log.info("Starting investigation — prompt: {}", prompt);
 
         List<String> steps = new ArrayList<>();
-        InvestigativeTools tools = new InvestigativeTools(steps, observationService, riskScoringService);
+        InvestigativeTools tools = new InvestigativeTools(steps, ingestionService, riskScoringService);
 
         String conclusion;
         try {
@@ -128,20 +129,20 @@ public class InvestigativeAgent {
     }
 
     /**
-     * Fallback when the LLM endpoint is unreachable. Calls every tool in protocol
-     * order to populate the reasoning steps, then synthesises a conclusion from the
-     * computed Rs score without requiring an LLM response.
+     * Fallback when the LLM endpoint is unreachable. Calls all seven tools in
+     * protocol order then synthesises a conclusion from the anomaly score.
      */
     private String runRuleBasedAssessment(String userId, InvestigativeTools tools) {
         tools.getEmployeeProfile(userId);
-        tools.getExfiltrationIndicators(userId);
-        tools.getAccessPatterns(userId);
-        tools.getTravelRisk(userId);
-        tools.getPersonalRiskFactors(userId);
-        tools.calculateRiskScore(userId);
+        tools.getPhysicalAccessSignals(userId);
+        tools.getNetworkSignals(userId);
+        tools.getExfiltrationSignals(userId);
+        tools.getCommunicationsSignals(userId);
+        tools.getBehavioralSignals(userId);
+        tools.getAnomalyScore(userId);
 
         double score = tools.calculatedRiskScore;
-        String tier   = score > 0.6 ? "HIGH" : score > 0.3 ? "MEDIUM" : "LOW";
+        String tier  = score > 0.6 ? "HIGH" : score > 0.3 ? "MEDIUM" : "LOW";
         String action = score > 0.6
                 ? "Escalate to CISO and open a formal insider threat case."
                 : score > 0.3
@@ -150,20 +151,16 @@ public class InvestigativeAgent {
 
         return String.format(
                 "Rule-based assessment (Private AI endpoint offline — Phase 1 mode).\n\n"
-                + "Risk classification: %s  |  Rs = %.0f / 100\n\n"
-                + "Signal data has been collected across all six investigation categories "
-                + "(profile, exfiltration, access, travel, personal risk, score). "
-                + "Active signals contributed to the weighted Rs formula as configured "
-                + "in application.yml.\n\n"
+                + "Risk classification: %s  |  Anomaly score = %.0f / 100\n\n"
+                + "Signal data collected across all seven investigation domains "
+                + "(profile, physical access, network, exfiltration, communications, "
+                + "behavioral, anomaly score).\n\n"
                 + "Recommended action: %s",
                 tier, score * 100, action
         );
     }
 
     private String extractUserIdFallback(String prompt) {
-        // Require the captured token to start with a digit — prevents keywords like
-        // "user" or "employee" from being captured when they follow another keyword
-        // (e.g. "Investigate user 42" must yield "42", not "user").
         Matcher m = Pattern.compile(
                 "(?:investigate|analyze|analyse|report on|employee|user|id)\\s+(\\d+\\S*)",
                 Pattern.CASE_INSENSITIVE
@@ -173,147 +170,148 @@ public class InvestigativeAgent {
 
     // ── Tool provider ─────────────────────────────────────────────────────────
 
-    /**
-     * Per-invocation tool container. Instantiated fresh for each {@link #investigate(String)}
-     * call so reasoning steps and score are isolated across concurrent investigations.
-     */
     static class InvestigativeTools {
 
         private static final Logger log = LoggerFactory.getLogger(InvestigativeTools.class);
 
         private final List<String> steps;
-        private final ThreatObservationIngestionService observationService;
+        private final EmployeeRiskWindowIngestionService ingestionService;
         private final RiskScoringService riskScoringService;
 
         String investigatedUserId = null;
         double calculatedRiskScore = 0.0;
 
         InvestigativeTools(List<String> steps,
-                           ThreatObservationIngestionService observationService,
+                           EmployeeRiskWindowIngestionService ingestionService,
                            RiskScoringService riskScoringService) {
             this.steps = steps;
-            this.observationService = observationService;
+            this.ingestionService = ingestionService;
             this.riskScoringService = riskScoringService;
         }
 
-        @Tool(description = "Retrieve employment profile for an employee: department, campus, "
-                + "position, seniority years, contractor status, and security classification. "
-                + "Call this first to establish the baseline context for the investigation.")
+        @Tool(description = "Retrieve the employee's risk profile: anomaly tier (HIGH/MEDIUM/LOW), "
+                + "k-means cluster ID, number of signal domains with active anomalies, "
+                + "and the window end date for this scoring period. Call this first.")
         public String getEmployeeProfile(
-                @ToolParam(description = "Numeric employee ID") String userId) {
+                @ToolParam(description = "Employee ID") String userId) {
             trackUser(userId);
-            Optional<ThreatObservation> obs = findObservation(userId);
-            if (obs.isEmpty()) return notFound("PROFILE", userId);
+            Optional<EmployeeRiskWindow> w = find(userId);
+            if (w.isEmpty()) return notFound("PROFILE", userId);
 
-            ThreatObservation o = obs.get();
-            String result = String.format(
-                    "Profile — id: %d | dept: %s | campus: %s | position: %s | "
-                            + "seniority_years: %.1f | contractor: %b | classification: %s | origin: %s",
-                    o.employeeId(), o.employeeDepartment(), o.employeeCampus(),
-                    o.employeePosition(), o.employeeSeniorityYears(),
-                    o.isContractor(), o.employeeClassification(), o.employeeOriginCountry());
-
-            return step("[PROFILE] " + result);
+            EmployeeRiskWindow e = w.get();
+            return step(String.format(
+                    "[PROFILE] Profile — id: %s | anomaly_tier: %s | cluster_id: %d "
+                            + "| cross_domain_anomaly_count: %d | window_end_date: %s",
+                    e.employeeId(), e.anomalyTier(), e.clusterId(),
+                    e.crossDomainAnomalyCount(), e.windowEndDate()));
         }
 
-        @Tool(description = "Retrieve data exfiltration indicators: total files burned to "
-                + "USB/optical media, files burned from external sources, total pages printed, "
-                + "and pages printed outside business hours. High values signal data staging.")
-        public String getExfiltrationIndicators(
-                @ToolParam(description = "Numeric employee ID") String userId) {
+        @Tool(description = "Retrieve physical access control signals: badge swipes outlier score, "
+                + "after-hours PACS score, and whether impossible travel was detected. "
+                + "High scores indicate anomalous physical presence patterns.")
+        public String getPhysicalAccessSignals(
+                @ToolParam(description = "Employee ID") String userId) {
             trackUser(userId);
-            Optional<ThreatObservation> obs = findObservation(userId);
-            if (obs.isEmpty()) return notFound("EXFILTRATION", userId);
+            Optional<EmployeeRiskWindow> w = find(userId);
+            if (w.isEmpty()) return notFound("PHYSICAL_ACCESS", userId);
 
-            ThreatObservation o = obs.get();
-            String result = String.format(
-                    "Exfiltration — id: %d | total_files_burned: %d | burned_from_other: %d "
-                            + "| total_printed_pages: %d | printed_off_hours: %d",
-                    o.employeeId(), o.totalFilesBurned(), o.burnedFromOther(),
-                    o.totalPrintedPages(), o.numPrintedPagesOffHours());
-
-            return step("[EXFILTRATION] " + result);
+            EmployeeRiskWindow e = w.get();
+            return step(String.format(
+                    "[PHYSICAL_ACCESS] Physical Access — id: %s | badge_swipes_outlier: %.3f "
+                            + "| after_hours_pacs_score: %.3f | impossible_travel_flag: %b",
+                    e.employeeId(), e.badgeSwipesOutlier(),
+                    e.afterHoursPacsScore(), e.impossibleTravelFlag()));
         }
 
-        @Tool(description = "Retrieve physical access patterns: total building entry swipes, "
-                + "number of unique campuses visited, whether the employee exited late, "
-                + "and whether any weekend building access was recorded.")
-        public String getAccessPatterns(
-                @ToolParam(description = "Numeric employee ID") String userId) {
+        @Tool(description = "Retrieve network anomaly signals: VPN anomaly score and after-hours "
+                + "network activity score. High scores indicate unusual network usage patterns "
+                + "outside normal working hours or from unexpected endpoints.")
+        public String getNetworkSignals(
+                @ToolParam(description = "Employee ID") String userId) {
             trackUser(userId);
-            Optional<ThreatObservation> obs = findObservation(userId);
-            if (obs.isEmpty()) return notFound("ACCESS", userId);
+            Optional<EmployeeRiskWindow> w = find(userId);
+            if (w.isEmpty()) return notFound("NETWORK", userId);
 
-            ThreatObservation o = obs.get();
-            String result = String.format(
-                    "Access — id: %d | num_entries: %d | num_unique_campus: %d "
-                            + "| late_exit_flag: %b | entry_during_weekend: %b",
-                    o.employeeId(), o.numEntries(), o.numUniqueCampus(),
-                    o.lateExitFlag(), o.entryDuringWeekend());
-
-            return step("[ACCESS] " + result);
+            EmployeeRiskWindow e = w.get();
+            return step(String.format(
+                    "[NETWORK] Network — id: %s | vpn_anomaly_score: %.3f "
+                            + "| after_hours_network_score: %.3f",
+                    e.employeeId(), e.vpnAnomalyScore(), e.afterHoursNetworkScore()));
         }
 
-        @Tool(description = "Retrieve foreign travel risk data: whether the employee is currently "
-                + "abroad, how many days into the trip, and the hostility level of the destination "
-                + "country (0 = benign, higher = more hostile). Travel to hostile countries is a "
-                + "significant counterintelligence risk factor.")
-        public String getTravelRisk(
-                @ToolParam(description = "Numeric employee ID") String userId) {
+        @Tool(description = "Retrieve data exfiltration signals: USB/removable media exfiltration "
+                + "score, file movement outlier score, and cloud upload outlier score. "
+                + "High scores indicate potential data staging or unauthorised data movement.")
+        public String getExfiltrationSignals(
+                @ToolParam(description = "Employee ID") String userId) {
             trackUser(userId);
-            Optional<ThreatObservation> obs = findObservation(userId);
-            if (obs.isEmpty()) return notFound("TRAVEL", userId);
+            Optional<EmployeeRiskWindow> w = find(userId);
+            if (w.isEmpty()) return notFound("EXFILTRATION", userId);
 
-            ThreatObservation o = obs.get();
-            String result = String.format(
-                    "Travel — id: %d | is_abroad: %b | trip_day_number: %d "
-                            + "| hostility_country_level: %d",
-                    o.employeeId(), o.isAbroad(), o.tripDayNumber(),
-                    o.hostilityCountryLevel());
-
-            return step("[TRAVEL] " + result);
+            EmployeeRiskWindow e = w.get();
+            return step(String.format(
+                    "[EXFILTRATION] Exfiltration — id: %s | usb_exfiltration_score: %.3f "
+                            + "| file_movement_outlier: %.3f | cloud_upload_outlier: %.3f",
+                    e.employeeId(), e.usbExfiltrationScore(),
+                    e.fileMovementOutlier(), e.cloudUploadOutlier()));
         }
 
-        @Tool(description = "Retrieve personal adjudication risk factors: foreign citizenship, "
-                + "criminal record history, and medical history flag. These are static risk "
-                + "factors (S_j) that elevate the baseline risk score independent of behaviour.")
-        public String getPersonalRiskFactors(
-                @ToolParam(description = "Numeric employee ID") String userId) {
+        @Tool(description = "Retrieve communications anomaly signals: volume delta (change in "
+                + "communications volume vs baseline) and external comms ratio (proportion of "
+                + "communications with external recipients). High ratios may indicate data leakage "
+                + "or contact with unauthorised external parties.")
+        public String getCommunicationsSignals(
+                @ToolParam(description = "Employee ID") String userId) {
             trackUser(userId);
-            Optional<ThreatObservation> obs = findObservation(userId);
-            if (obs.isEmpty()) return notFound("PERSONAL", userId);
+            Optional<EmployeeRiskWindow> w = find(userId);
+            if (w.isEmpty()) return notFound("COMMUNICATIONS", userId);
 
-            ThreatObservation o = obs.get();
-            String result = String.format(
-                    "Personal — id: %d | has_foreign_citizenship: %b "
-                            + "| has_criminal_record: %b | has_medical_history: %b",
-                    o.employeeId(), o.hasForeignCitizenship(),
-                    o.hasCriminalRecord(), o.hasMedicalHistory());
-
-            return step("[PERSONAL] " + result);
+            EmployeeRiskWindow e = w.get();
+            return step(String.format(
+                    "[COMMUNICATIONS] Communications — id: %s | comms_volume_delta: %.3f "
+                            + "| external_comms_ratio: %.3f",
+                    e.employeeId(), e.commsVolumeDelta(), e.externalCommsRatio()));
         }
 
-        @Tool(description = "Calculate the overall weighted risk score (Rs) for an employee "
-                + "using all four signals: files burned, after-hours access, travel risk, and "
-                + "personal risk flags. Returns a score in [0.0, 1.0] with per-signal "
-                + "contributions. Always call this last.")
-        public String calculateRiskScore(
-                @ToolParam(description = "Numeric employee ID") String userId) {
+        @Tool(description = "Retrieve behavioural and adjudication signals: sentiment trend "
+                + "(negative = deteriorating) and clearance anomaly flag. These signals "
+                + "combine psychological indicators with adjudication-relevant activity.")
+        public String getBehavioralSignals(
+                @ToolParam(description = "Employee ID") String userId) {
+            trackUser(userId);
+            Optional<EmployeeRiskWindow> w = find(userId);
+            if (w.isEmpty()) return notFound("BEHAVIORAL", userId);
+
+            EmployeeRiskWindow e = w.get();
+            return step(String.format(
+                    "[BEHAVIORAL] Behavioral — id: %s | sentiment_trend: %.3f "
+                            + "| clearance_anomaly_flag: %b",
+                    e.employeeId(), e.sentimentTrend(), e.clearanceAnomalyFlag()));
+        }
+
+        @Tool(description = "Retrieve the final MADlib k-means anomaly score, percentile rank "
+                + "within the scoring window, anomaly tier, pipeline model run ID, and score "
+                + "timestamp. Always call this last — it is the authoritative risk verdict "
+                + "from the Gold layer pipeline.")
+        public String getAnomalyScore(
+                @ToolParam(description = "Employee ID") String userId) {
             trackUser(userId);
             RiskScore score = riskScoringService.computeScore(userId);
             this.calculatedRiskScore = score.score();
+
+            // Emit in [RISK_SCORE] format so AgentReasoningFeed can parse score= and signals=
             return step("[RISK_SCORE] " + score);
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────
 
-        private Optional<ThreatObservation> findObservation(String userId) {
+        private Optional<EmployeeRiskWindow> find(String userId) {
             try {
-                return observationService.load().stream()
-                        .filter(o -> String.valueOf(o.employeeId()).equals(userId))
+                return ingestionService.load().stream()
+                        .filter(w -> w.employeeId().equals(userId))
                         .findFirst();
             } catch (IOException ex) {
-                log.error("Failed to load observations for userId={}: {}", userId, ex.getMessage());
+                log.error("Failed to load EmployeeRiskWindows for userId={}: {}", userId, ex.getMessage());
                 return Optional.empty();
             }
         }
@@ -328,9 +326,8 @@ public class InvestigativeAgent {
             return message;
         }
 
-        private String notFound(String source, String userId) {
-            String msg = String.format("[%s] No record found for employee ID: %s", source, userId);
-            return step(msg);
+        private String notFound(String domain, String userId) {
+            return step(String.format("[%s] No record found for employee ID: %s", domain, userId));
         }
     }
 }
