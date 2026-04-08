@@ -10,6 +10,14 @@ spring:
     exclude:
       - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
       - org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
+      # Sentinel uses only the OpenAI-compatible chat endpoint (Tanzu GenAI / gemma3-4b).
+      # Exclude all other Spring AI OpenAI sub-model auto-configs to prevent them from
+      # requiring spring.ai.openai.base-url, which is only set at the chat sub-path by
+      # GenAIChatCfEnvProcessor (spring.ai.openai.chat.base-url).
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingAutoConfiguration
 
   # ── Phase 2/3 — Greenplum / PXF datasource ───────────────────────────────
   # DataSourceAutoConfiguration remains excluded; DataSourceConfig creates the
