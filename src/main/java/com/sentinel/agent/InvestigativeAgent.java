@@ -178,7 +178,7 @@ public class InvestigativeAgent {
 
     private String extractUserIdFallback(String prompt) {
         Matcher m = Pattern.compile(
-                "(?:investigate|analyze|analyse|report on|employee|user|id)\\s+(\\d+\\S*)",
+                "(?:investigate|analyze|analyse|report on|employee|user|id)\\s+(\\S+)",
                 Pattern.CASE_INSENSITIVE
         ).matcher(prompt);
         return m.find() ? m.group(1) : "unknown";
