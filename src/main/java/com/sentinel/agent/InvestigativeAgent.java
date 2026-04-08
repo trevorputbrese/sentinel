@@ -10,6 +10,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -69,17 +71,23 @@ public class InvestigativeAgent {
             anomaly detection — they represent statistical deviation, not rule violations.
             """;
 
-    private final ChatClient chatClient;
+    private final ChatClient chatClient;   // null when GenAI endpoint is not configured
     private final EmployeeRiskWindowIngestionService ingestionService;
     private final RiskScoringService riskScoringService;
 
     public InvestigativeAgent(
-            ChatClient.Builder chatClientBuilder,
+            @Autowired(required = false) ChatClient.Builder chatClientBuilder,
             EmployeeRiskWindowIngestionService ingestionService,
-            RiskScoringService riskScoringService) {
-        this.chatClient = chatClientBuilder.build();
+            RiskScoringService riskScoringService,
+            @Value("${spring.ai.openai.chat.options.model:gemma3-4b}") String chatModel) {
+        this.chatClient = chatClientBuilder != null ? chatClientBuilder.build() : null;
         this.ingestionService = ingestionService;
         this.riskScoringService = riskScoringService;
+        if (this.chatClient != null) {
+            log.info("LLM MODE: ChatClient wired to {}", chatModel);
+        } else {
+            log.info("RULE-BASED MODE: ChatClient not available");
+        }
     }
 
     /**
@@ -100,17 +108,23 @@ public class InvestigativeAgent {
         InvestigativeTools tools = new InvestigativeTools(steps, ingestionService, riskScoringService);
 
         String conclusion;
-        try {
-            conclusion = chatClient.prompt()
-                    .system(SYSTEM_PROMPT)
-                    .user(prompt)
-                    .tools(tools)
-                    .call()
-                    .content();
-        } catch (Exception ex) {
-            log.warn("LLM endpoint unavailable ({}), running rule-based fallback", ex.getMessage());
+        if (chatClient == null) {
+            log.debug("No ChatClient — running rule-based fallback for prompt: {}", prompt);
             String userId = extractUserIdFallback(prompt);
             conclusion = runRuleBasedAssessment(userId, tools);
+        } else {
+            try {
+                conclusion = chatClient.prompt()
+                        .system(SYSTEM_PROMPT)
+                        .user(prompt)
+                        .tools(tools)
+                        .call()
+                        .content();
+            } catch (Exception ex) {
+                log.warn("LLM endpoint unavailable ({}), running rule-based fallback", ex.getMessage());
+                String userId = extractUserIdFallback(prompt);
+                conclusion = runRuleBasedAssessment(userId, tools);
+            }
         }
 
         String userId = tools.investigatedUserId != null

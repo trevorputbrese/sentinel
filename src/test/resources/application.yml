@@ -1,0 +1,37 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
+  ai:
+    openai:
+      api-key: test-placeholder
+      base-url: http://localhost:0
+      chat:
+        options:
+          model: gemma3-4b
+
+# Minimal config so context loads without a real LLM endpoint or database
+sentinel:
+  ingestion:
+    observations:
+      path: classpath:data/insider_threat_clean_dataset.csv
+  data:
+    gold-schema: insider_threat_gold
+    gold-table: employee_risk_features
+    use-latest-window-only: true
+    csv-fallback-enabled: true
+  risk:
+    weights:
+      files-burned: 0.30
+      after-hours-access: 0.25
+      travel-risk: 0.25
+      personal-risk-flag: 0.20
+    thresholds:
+      files-burned-count: 5
+      hostility-level-min: 1
+
+management:
+  health:
+    db:
+      enabled: false

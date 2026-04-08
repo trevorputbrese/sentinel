@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -17,9 +18,8 @@ import java.util.Map;
  *
  * <p>Sovereignty means all LLM inferencing is performed on the local VCF 9 Private AI
  * GPU cluster — no data leaves the agency boundary (required by EO 14110). This
- * endpoint gives the frontend a live confirmation of that guarantee by inspecting
- * the configured LLM endpoint URL and confirming it does not resolve to a known
- * cloud provider.
+ * endpoint inspects the configured LLM endpoint URL and classifies it as
+ * {@code LOCAL_AIRGAPPED}, {@code CLOUD_BROKERED}, or {@code OFFLINE}.
  *
  * <p>Endpoint: {@code GET /api/health/sovereignty}
  */
@@ -30,19 +30,18 @@ public class HealthController {
     private static final Logger log = LoggerFactory.getLogger(HealthController.class);
 
     /**
-     * Cloud provider hostname fragments that would indicate a non-sovereign
-     * (off-premises) LLM endpoint. If the configured URL contains any of these,
-     * sovereignty is violated and {@code sovereign} is returned as {@code false}.
+     * Cloud provider hostname fragments that indicate an off-premises LLM endpoint.
+     * Presence of any fragment → {@code CLOUD_BROKERED} (non-sovereign).
      */
     private static final List<String> CLOUD_PROVIDER_DOMAINS = Arrays.asList(
             "openai.com", "api.anthropic.com", "azure.com", "amazonaws.com",
             "googleapis.com", "huggingface.co", "together.ai", "groq.com"
     );
 
-    @Value("${spring.ai.ollama.base-url:http://vcf-private-ai.local:11434}")
-    private String llmEndpointUrl;
+    @Value("${spring.ai.openai.base-url:}")
+    private String llmBaseUrl;
 
-    @Value("${spring.ai.model.chat:unset}")
+    @Value("${spring.ai.openai.chat.options.model:gemma3-4b}")
     private String chatModel;
 
     /**
@@ -50,49 +49,68 @@ public class HealthController {
      *
      * <p>Response fields:
      * <ul>
-     *   <li>{@code status} — {@code "SOVEREIGN"} or {@code "NON_SOVEREIGN"}</li>
-     *   <li>{@code sovereign} — {@code true} if the endpoint is local VCF 9</li>
-     *   <li>{@code llmEndpoint} — the configured base URL (without credentials)</li>
-     *   <li>{@code model} — the active chat model name from config</li>
-     *   <li>{@code provider} — human-readable provider label</li>
-     *   <li>{@code cloudApiEnabled} — always {@code false} in a compliant deployment</li>
-     *   <li>{@code checkedAt} — ISO-8601 timestamp of this check</li>
+     *   <li>{@code llmModel} — active chat model name from config</li>
+     *   <li>{@code llmEndpoint} — masked base URL (scheme + host only, no credentials)</li>
+     *   <li>{@code llmMode} — {@code LOCAL_AIRGAPPED}, {@code CLOUD_BROKERED}, or {@code OFFLINE}</li>
+     *   <li>{@code sovereign} — {@code true} only when {@code llmMode} is {@code LOCAL_AIRGAPPED}</li>
+     *   <li>{@code checkedAt} — ISO-8601 timestamp</li>
      * </ul>
      *
-     * @return {@code 200 OK} always; inspect {@code sovereign} in the body to determine
-     *         compliance state
+     * @return {@code 200 OK} always; inspect {@code sovereign} in the body for compliance state
      */
     @GetMapping("/sovereignty")
     public ResponseEntity<Map<String, Object>> getSovereigntyStatus() {
-        boolean sovereign = isSovereign(llmEndpointUrl);
-        String status = sovereign ? "SOVEREIGN" : "NON_SOVEREIGN";
+        String llmMode = resolveLlmMode(llmBaseUrl);
+        boolean sovereign = "LOCAL_AIRGAPPED".equals(llmMode);
+        String maskedEndpoint = maskEndpoint(llmBaseUrl);
 
-        if (!sovereign) {
-            log.warn("SOVEREIGNTY VIOLATION: LLM endpoint {} resolves to a cloud provider",
-                    llmEndpointUrl);
+        if ("CLOUD_BROKERED".equals(llmMode)) {
+            log.warn("SOVEREIGNTY VIOLATION: LLM endpoint {} resolves to a cloud provider", maskedEndpoint);
         }
 
         Map<String, Object> body = Map.of(
-                "status",           status,
-                "sovereign",        sovereign,
-                "llmEndpoint",      llmEndpointUrl,
-                "model",            chatModel,
-                "provider",         sovereign ? "VCF 9 Private AI" : "UNKNOWN — possible cloud provider",
-                "cloudApiEnabled",  false,
-                "checkedAt",        Instant.now().toString()
+                "llmModel",    chatModel,
+                "llmEndpoint", maskedEndpoint,
+                "llmMode",     llmMode,
+                "sovereign",   sovereign,
+                "checkedAt",   Instant.now().toString()
         );
 
         return ResponseEntity.ok(body);
     }
 
     /**
-     * Returns {@code true} if the URL does not contain any known cloud provider
-     * domain fragment, indicating the endpoint is on-premises.
+     * Classifies the LLM mode based on the configured base URL.
+     * <ul>
+     *   <li>{@code OFFLINE} — URL is blank (no binding present)</li>
+     *   <li>{@code CLOUD_BROKERED} — URL contains a known cloud provider domain</li>
+     *   <li>{@code LOCAL_AIRGAPPED} — URL is set and resolves to an on-premises host</li>
+     * </ul>
      */
-    private boolean isSovereign(String url) {
-        if (url == null || url.isBlank()) return false;
+    private String resolveLlmMode(String url) {
+        if (url == null || url.isBlank()) {
+            return "OFFLINE";
+        }
         String lower = url.toLowerCase();
-        return CLOUD_PROVIDER_DOMAINS.stream().noneMatch(lower::contains);
+        boolean isCloud = CLOUD_PROVIDER_DOMAINS.stream().anyMatch(lower::contains);
+        return isCloud ? "CLOUD_BROKERED" : "LOCAL_AIRGAPPED";
+    }
+
+    /**
+     * Returns {@code scheme://host} from the URL, stripping path, credentials, and port.
+     * Falls back to {@code "(not configured)"} if the URL is blank or unparseable.
+     */
+    private String maskEndpoint(String url) {
+        if (url == null || url.isBlank()) {
+            return "(not configured)";
+        }
+        try {
+            URI uri = new URI(url);
+            return uri.getScheme() + "://" + uri.getHost();
+        } catch (Exception e) {
+            // Return just the first 40 chars so we never leak credentials
+            return url.length() > 40 ? url.substring(0, 40) + "..." : url;
+        }
     }
 
     @ExceptionHandler(Exception.class)

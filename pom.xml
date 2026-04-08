@@ -48,11 +48,10 @@
             <artifactId>spring-boot-starter-webflux</artifactId>
         </dependency>
 
-        <!-- Spring AI — Ollama-compatible local LLM (VCF 9 Private AI) -->
-        <!-- Artifact renamed in Spring AI 1.0.0: was spring-ai-ollama-spring-boot-starter -->
+        <!-- Spring AI — OpenAI-compatible endpoint (Tanzu GenAI broker / VCF 9 Private AI) -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-starter-model-ollama</artifactId>
+            <artifactId>spring-ai-starter-model-openai</artifactId>
         </dependency>
 
         <!-- JDBC for Greenplum / PXF -->

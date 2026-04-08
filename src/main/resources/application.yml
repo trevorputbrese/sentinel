@@ -24,15 +24,20 @@ spring:
       maximum-pool-size: 10
       connection-timeout: 30000
 
-  # ── Phase 2 — VCF 9 Private AI (Ollama-compatible endpoint) ──────────────
-  # Uncomment when the VCF 9 GPU node is provisioned and reachable.
-  # Agent investigation calls will fail gracefully (503) until this is active.
-  # ai:
-  #   ollama:
-  #     base-url: ${VCF_AI_BASE_URL:http://vcf-private-ai.local:11434}
-  #   model:
-  #     chat: ${VCF_AI_CHAT_MODEL:mistral}
-  #     embedding: ${VCF_AI_EMBED_MODEL:nomic-embed-text}
+  # ── Phase 3 — Tanzu GenAI broker (OpenAI-compatible endpoint) ───────────────
+  # Credentials are injected at runtime via VCAP_SERVICES (sentinel-llm service binding).
+  # base-url and api-key will be empty strings locally — ChatClient injection is
+  # optional in InvestigativeAgent; missing/unreachable endpoint falls back to
+  # rule-based assessment automatically.
+  ai:
+    openai:
+      base-url: ${vcap.services.sentinel-llm.credentials.url:}
+      api-key: ${vcap.services.sentinel-llm.credentials.api-key:local-placeholder}
+      chat:
+        options:
+          model: ${vcap.services.sentinel-llm.credentials.model:gemma3-4b}
+          temperature: 0.3
+          max-tokens: 2048
 
 # ── Phase 1 — CSV Configuration ───────────────────────────────────────────────
 # Single pre-aggregated Kaggle dataset: 118,614 rows × 22 columns.
