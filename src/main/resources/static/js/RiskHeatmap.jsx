@@ -29,16 +29,15 @@ const SIGNAL_SHORT = {
   personalRiskFlag: 'Personal Risk',
 };
 
-function riskTier(score) {
-  if (score > 0.6) return 'high';
-  if (score > 0.3) return 'med';
-  return 'low';
+// Maps backend tier string ("HIGH"/"MEDIUM"/"LOW") to CSS class key ('high'/'med'/'low')
+function normalizeTier(t) {
+  if (!t) return 'low';
+  const u = (typeof t === 'string' ? t : '').toUpperCase();
+  return u === 'HIGH' ? 'high' : u === 'MEDIUM' ? 'med' : 'low';
 }
 
-function tierLabel(score) {
-  if (score > 0.6) return 'High';
-  if (score > 0.3) return 'Med';
-  return 'Low';
+function tierLabel(t) {
+  return t === 'high' ? 'High' : t === 'med' ? 'Med' : 'Low';
 }
 
 // ── Pagination helpers ────────────────────────────────────────────────────────
@@ -104,9 +103,9 @@ function RiskHeatmap({ onUserSelect, selectedUserId, onStatsChange }) {
         if (onStatsChange) {
           onStatsChange({
             total: data.length,
-            high:  data.filter(s => s.score > 0.6).length,
-            med:   data.filter(s => s.score > 0.3 && s.score <= 0.6).length,
-            low:   data.filter(s => s.score <= 0.3).length,
+            high:  data.filter(s => s.tier === 'HIGH').length,
+            med:   data.filter(s => s.tier === 'MEDIUM').length,
+            low:   data.filter(s => s.tier === 'LOW').length,
           });
         }
       })
@@ -204,7 +203,7 @@ function RiskHeatmap({ onUserSelect, selectedUserId, onStatsChange }) {
           </thead>
           <tbody>
             {pageRows.map((score, idx) => {
-              const tier     = riskTier(score.score);
+              const tier     = normalizeTier(score.tier);
               const selected = selectedUserId === score.userId;
               const signals  = Object.entries(score.signalContributions || {});
               const rank     = rankOffset + idx + 1;
@@ -226,7 +225,7 @@ function RiskHeatmap({ onUserSelect, selectedUserId, onStatsChange }) {
                   <td>
                     <span className={`risk-badge badge-${tier}`}>
                       <span className="badge-dot" />
-                      {tierLabel(score.score)}
+                      {tierLabel(tier)}
                     </span>
                   </td>
                   <td>

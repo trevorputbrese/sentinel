@@ -111,8 +111,10 @@ function parsePipeKV(text) {
 function parseRiskScore(text) {
   const sm = text.match(/score=([0-9.]+)/);
   const pm = text.match(/percentile=([0-9.]+)/);
+  const tm = text.match(/\btier=([A-Z]+)/);
   const score      = sm ? parseFloat(sm[1]) : 0;
   const percentile = pm ? parseFloat(pm[1]) : undefined;
+  const tier       = tm ? tm[1] : undefined;
   const signals = {};
   const gm = text.match(/signals=\{([^}]+)\}/);
   if (gm) {
@@ -121,7 +123,14 @@ function parseRiskScore(text) {
       if (k && v !== undefined) signals[k.trim()] = parseFloat(v.trim());
     });
   }
-  return { score, percentile, signals };
+  return { score, percentile, tier, signals };
+}
+
+// Maps backend tier string ("HIGH"/"MEDIUM"/"LOW") to CSS class key ('high'/'med'/'low')
+function normalizeTier(t) {
+  if (!t) return null;
+  const u = (typeof t === 'string' ? t : '').toUpperCase();
+  return u === 'HIGH' ? 'high' : u === 'MEDIUM' ? 'med' : u === 'LOW' ? 'low' : null;
 }
 
 // Splits "**bold** text" into React nodes with <strong> where needed
@@ -459,7 +468,8 @@ function AgentReasoningFeed({ userId }) {
   const profile      = parsedSteps.PROFILE || {};
   const riskData     = parsedSteps.RISK_SCORE;
   const computedScore = finalScore !== null ? finalScore : (riskData?.score ?? null);
-  const tier         = computedScore !== null ? riskTier(computedScore) : null;
+  // Tier comes from the backend RISK_SCORE step (authoritative) — not re-derived in the frontend
+  const tier         = normalizeTier(riskData?.tier);
 
   const statusClass = active    ? 'status-active'   :
                       streamErr ? 'status-error'     : 'status-complete';

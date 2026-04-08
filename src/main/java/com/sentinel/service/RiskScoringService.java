@@ -119,7 +119,7 @@ public class RiskScoringService {
 
         return new RiskScore(
                 w.employeeId(), "",
-                w.anomalyScore(), w.anomalyPercentile(), w.anomalyTier(),
+                w.anomalyScore(), w.anomalyPercentile(), tierFromPercentile(w.anomalyPercentile()),
                 w.crossDomainAnomalyCount(), w.clusterId(),
                 Collections.unmodifiableList(factors),
                 Collections.unmodifiableMap(contributions)
@@ -159,6 +159,13 @@ public class RiskScoringService {
                 Collections.unmodifiableList(factors),
                 Collections.unmodifiableMap(contributions)
         );
+    }
+
+    /** Derives risk tier from MADlib anomaly percentile — the single authoritative formula. */
+    private static String tierFromPercentile(double percentile) {
+        if (percentile >= 90.0) return "HIGH";
+        if (percentile >= 50.0) return "MEDIUM";
+        return "LOW";
     }
 
     private RiskScore zeroScore(String userId) {
