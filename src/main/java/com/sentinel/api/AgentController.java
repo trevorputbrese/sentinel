@@ -75,10 +75,18 @@ public class AgentController {
         log.info("SSE stream requested for userId={}", userId);
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
 
-        // The Mono is already subscribed on boundedElastic() — the servlet thread
-        // returns immediately while the investigation runs on the reactor scheduler.
-        investigativeAgent.investigate("Investigate user " + userId
-                + " for potential insider threat indicators.")
+        // Steps are emitted immediately via the callback as each tool runs.
+        // The Mono resolves only when the LLM reasoning phase completes, at which
+        // point handleSuccess emits the investigation-complete event.
+        investigativeAgent.investigate(
+                "Investigate user " + userId + " for potential insider threat indicators.",
+                step -> {
+                    try {
+                        emitter.send(SseEmitter.event().name("reasoning-step").data(step));
+                    } catch (IOException ex) {
+                        log.debug("Client disconnected during step emission for userId={}", userId);
+                    }
+                })
                 .subscribe(
                         report -> handleSuccess(emitter, report),
                         error  -> handleError(emitter, error)
@@ -91,12 +99,8 @@ public class AgentController {
 
     private void handleSuccess(SseEmitter emitter, AgentReport report) {
         try {
-            for (String step : report.reasoningSteps()) {
-                emitter.send(SseEmitter.event()
-                        .name("reasoning-step")
-                        .data(step));
-            }
-
+            // reasoning-step events are already emitted live via the step callback;
+            // only the final investigation-complete event is sent here.
             emitter.send(SseEmitter.event()
                     .name("investigation-complete")
                     .data(Map.of(

@@ -18,6 +18,7 @@ import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -90,21 +91,23 @@ public class InvestigativeAgent {
     }
 
     /**
-     * Runs a full investigation for the subject described in the prompt.
+     * Runs a full investigation, calling {@code stepCallback} immediately for each
+     * tool result so the SSE stream can emit steps live rather than in one batch.
      *
-     * @param prompt e.g. {@code "Investigate user 42 for potential insider threat indicators."}
-     * @return a {@link Mono} emitting one {@link AgentReport} when complete
+     * @param prompt       e.g. {@code "Investigate user 42 for potential insider threat indicators."}
+     * @param stepCallback called once per tool result as it is produced; receives the raw step string
+     * @return a {@link Mono} emitting one {@link AgentReport} when the reasoning phase completes
      */
-    public Mono<AgentReport> investigate(String prompt) {
-        return Mono.fromCallable(() -> runInvestigation(prompt))
+    public Mono<AgentReport> investigate(String prompt, Consumer<String> stepCallback) {
+        return Mono.fromCallable(() -> runInvestigation(prompt, stepCallback))
                    .subscribeOn(Schedulers.boundedElastic());
     }
 
-    private AgentReport runInvestigation(String prompt) {
+    private AgentReport runInvestigation(String prompt, Consumer<String> stepCallback) {
         log.info("Starting investigation — prompt: {}", prompt);
 
         List<String> steps = new ArrayList<>();
-        InvestigativeTools tools = new InvestigativeTools(steps, ingestionService, riskScoringService);
+        InvestigativeTools tools = new InvestigativeTools(steps, stepCallback, ingestionService, riskScoringService);
 
         // Phase 1 — collect all signal data in Java (works with any model)
         String userId = extractUserIdFallback(prompt);
@@ -193,6 +196,7 @@ public class InvestigativeAgent {
         private static final Logger log = LoggerFactory.getLogger(InvestigativeTools.class);
 
         private final List<String> steps;
+        private final Consumer<String> stepCallback;
         private final EmployeeRiskWindowIngestionService ingestionService;
         private final RiskScoringService riskScoringService;
 
@@ -203,9 +207,11 @@ public class InvestigativeAgent {
         double calculatedRiskScore = 0.0;
 
         InvestigativeTools(List<String> steps,
+                           Consumer<String> stepCallback,
                            EmployeeRiskWindowIngestionService ingestionService,
                            RiskScoringService riskScoringService) {
             this.steps = steps;
+            this.stepCallback = stepCallback;
             this.ingestionService = ingestionService;
             this.riskScoringService = riskScoringService;
         }
@@ -348,6 +354,7 @@ public class InvestigativeAgent {
         private String step(String message) {
             log.debug(message);
             steps.add(message);
+            stepCallback.accept(message);   // emit to SSE stream immediately
             return message;
         }
 
