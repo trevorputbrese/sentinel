@@ -1,11 +1,31 @@
 # Project Sentinel — CLAUDE.md
 
-## Current Status
-- Phase 1 complete and running locally on localhost:8080
-- Investigation report UI redesign in progress
-- Next step: cf push to Tanzu Platform (manifest.yml is ready)
-- VCF 9 LLM endpoint not yet wired — app running in Phase 1
-  rule-based fallback mode
+## Current Status — Phase 4 Starting
+- Phase 1 complete: CSV ingestion, rule-based scoring, React dashboard
+- Phase 2 complete: cf push to Tanzu Platform, live URL
+- Phase 3 complete: gemma3-4b wired via GenAI service broker, Collect Then Reason
+  pattern, async SSE streaming live, LLM producing evidence-grounded narratives
+
+## AI Pattern — Collect Then Reason (ACTIVE)
+- Java orchestrates 7 data tool calls sequentially
+- Each step emits immediately to SSE stream
+- LLM (gemma3-4b, air-gapped, Tanzu GenAI) produces narrative after all signals collected
+- 30 second LLM timeout with rule-based fallback
+- No ToolCalling API used — works with any chat model
+
+## Phase 4 Goal — Greenplum Gold Layer Integration
+- Pending: colleague confirms insider_threat_gold.employee_risk_features is populated
+- Action: cf set-env GP_* variables and cf restage
+- Validation: anomalyScore, clusterId, anomalyPercentile show real MADlib values
+  (not CSV fallback -1/0.0)
+- Zero code changes expected — conditional routing already built
+
+## Data Contract — Gold Layer (PENDING ACTIVATION)
+- Source: insider_threat_gold.employee_risk_features
+- Grain: employee_id + window_end_date (7-day rolling)
+- Anomaly scoring: MADlib k-means — do not recompute in app
+- Always query most recent window_end_date only
+- CSV fallback active when GP_HOST not set
 
 ## What This Is
 A Spring Boot 3.4+ / Spring AI demonstration app for an AI-Driven Insider Threat 
@@ -20,14 +40,16 @@ Program targeting federal agency use cases on VMware Tanzu / VCF 9.
   manifest.yml for any deployable component.
 
 ## Architecture
-- Runtime: Spring Boot 3.4+, Spring AI (ToolCalling pattern for agents)
+- Runtime: Spring Boot 3.4+, Spring AI (Collect Then Reason pattern — not ToolCalling API)
 - Data Layer: Tanzu Data Intelligence / Greenplum Lakehouse
   - PXF for federated queries to MySQL (HR) and S3/Parquet (network logs)
   - pgvector (Greenplum) for behavioral similarity/vector search
 - Frontend: React dashboard (NOT Thymeleaf, NOT Vaadin)
 - Security: mTLS between services (Tanzu Platform handles this)
-- LLM Backend: VCF 9 Private AI GPU endpoint (configure via Spring AI's 
-  OllamaAutoConfiguration or equivalent local provider)
+- LLM Backend: Tanzu GenAI service broker (gemma3-4b, air-gapped)
+  - Bound as CF service: sentinel-llm
+  - Credentials injected via java-cfenv / GenAIChatCfEnvProcessor
+  - spring-ai-starter-model-openai (OpenAI-compatible endpoint)
 
 ## Primary Data Schema (Kaggle Insider Threat Dataset)
 Reference tables — all ingestion and agent logic maps to these:
@@ -67,7 +89,7 @@ Where:
 - No synchronous blocking calls in agent reasoning — use reactive/async patterns
 - No cloud LLM endpoints in any configuration file
 
-## Data Contract — Gold Layer (Phase 3)
+## Data Contract — Gold Layer (Phase 4 activation)
 - Source: insider_threat_gold.employee_risk_features
 - Grain: employee_id + window_end_date (7-day rolling window)
 - Anomaly scoring: MADlib k-means — do not recompute in app
