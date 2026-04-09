@@ -4,6 +4,8 @@ An AI-driven Insider Threat Program built on VMware Tanzu / VCF 9. Spring Boot 3
 
 **Live demo:** https://sentinel.apps.techbrese.com
 
+![Project Sentinel Dashboard](sentinel.png)
+
 ---
 
 ## Demo Narrative
