@@ -300,9 +300,9 @@ function RiskScoreCard({ data, tier, score }) {
   );
 }
 
-function AssessmentCard({ conclusion, tier, riskData }) {
+function AssessmentCard({ conclusion, tier, riskData, score }) {
   const { body, action } = parseConclusion(conclusion);
-  const t = tier || 'low';
+  const t = tier || (score != null ? riskTier(score) : 'low');
   const headerColor = t === 'high' ? 'var(--risk-high)' : t === 'med' ? 'var(--risk-med)' : 'var(--risk-low)';
   const headerBg    = t === 'high' ? 'var(--risk-high-bg)' : t === 'med' ? 'var(--risk-med-bg)' : 'var(--risk-low-bg)';
 
@@ -487,8 +487,9 @@ function AgentReasoningFeed({ userId, onUserSelect }) {
   const profile      = parsedSteps.PROFILE || {};
   const riskData     = parsedSteps.RISK_SCORE;
   const computedScore = finalScore !== null ? finalScore : (riskData?.score ?? null);
-  // Tier comes from the backend RISK_SCORE step (authoritative) — not re-derived in the frontend
-  const tier         = normalizeTier(riskData?.tier);
+  // Tier: prefer RISK_SCORE step tier, fall back to deriving from score
+  const tier         = normalizeTier(riskData?.tier)
+                    || (computedScore !== null ? riskTier(computedScore) : null);
 
   const statusClass = active    ? 'status-active'   :
                       streamErr ? 'status-error'     : 'status-complete';
@@ -545,7 +546,7 @@ function AgentReasoningFeed({ userId, onUserSelect }) {
 
         {/* Assessment — top of panel; placeholder while LLM runs, narrative when complete */}
         {conclusion
-          ? <AssessmentCard conclusion={conclusion} tier={tier} riskData={parsedSteps.RISK_SCORE} />
+          ? <AssessmentCard conclusion={conclusion} tier={tier} riskData={parsedSteps.RISK_SCORE} score={computedScore} />
           : active && <AssessmentPlaceholder />
         }
 
