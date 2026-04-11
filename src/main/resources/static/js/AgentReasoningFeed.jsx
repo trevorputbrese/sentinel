@@ -300,7 +300,7 @@ function RiskScoreCard({ data, tier, score }) {
   );
 }
 
-function AssessmentCard({ conclusion, tier, riskData, score }) {
+function AssessmentCard({ conclusion, tier, riskData, score, snowSlot }) {
   const { body, action } = parseConclusion(conclusion);
   const t = tier || (score != null ? riskTier(score) : 'low');
   const headerColor = t === 'high' ? 'var(--risk-high)' : t === 'med' ? 'var(--risk-med)' : 'var(--risk-low)';
@@ -344,6 +344,9 @@ function AssessmentCard({ conclusion, tier, riskData, score }) {
             <strong>{renderBoldMarkdown(action)}</strong>
           </div>
         )}
+
+        {/* ServiceNow escalation — rendered inside the Assessment card */}
+        {snowSlot}
       </div>
     </div>
   );
@@ -546,46 +549,49 @@ function AgentReasoningFeed({ userId, onUserSelect }) {
 
         {/* Assessment — top of panel; placeholder while LLM runs, narrative when complete */}
         {conclusion
-          ? <AssessmentCard conclusion={conclusion} tier={tier} riskData={parsedSteps.RISK_SCORE} score={computedScore} />
+          ? <AssessmentCard
+              conclusion={conclusion}
+              tier={tier}
+              riskData={parsedSteps.RISK_SCORE}
+              score={computedScore}
+              snowSlot={!active && (
+                <ServiceNowEscalation
+                  conclusion={conclusion}
+                  userId={userId}
+                  riskData={parsedSteps.RISK_SCORE}
+                  finalScore={finalScore}
+                  incident={snowIncident}
+                  loading={snowLoading}
+                  error={snowError}
+                  onCreateIncident={() => {
+                    setSnowLoading(true);
+                    setSnowError(null);
+                    const s = finalScore !== null ? finalScore : (parsedSteps.RISK_SCORE?.score ?? 0);
+                    const pct = parsedSteps.RISK_SCORE?.percentile ?? 0;
+                    const tierStr = s > 0.6 ? 'HIGH' : s > 0.3 ? 'MEDIUM' : 'LOW';
+                    fetch('/api/servicenow/create', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        employeeId: userId,
+                        anomalyTier: tierStr,
+                        anomalyScore: s,
+                        anomalyPercentile: pct,
+                        llmSummary: conclusion.substring(0, 300),
+                      }),
+                    })
+                      .then(r => {
+                        if (!r.ok) return r.json().then(d => { throw new Error(d.error || 'HTTP ' + r.status); });
+                        return r.json();
+                      })
+                      .then(data => { setSnowIncident(data); setSnowLoading(false); })
+                      .catch(err => { setSnowError(err.message); setSnowLoading(false); });
+                  }}
+                />
+              )}
+            />
           : active && <AssessmentPlaceholder />
         }
-
-        {/* ServiceNow escalation — only for CISO escalation conclusions */}
-        {conclusion && !active && (
-          <ServiceNowEscalation
-            conclusion={conclusion}
-            userId={userId}
-            riskData={parsedSteps.RISK_SCORE}
-            finalScore={finalScore}
-            incident={snowIncident}
-            loading={snowLoading}
-            error={snowError}
-            onCreateIncident={() => {
-              setSnowLoading(true);
-              setSnowError(null);
-              const score = finalScore !== null ? finalScore : (parsedSteps.RISK_SCORE?.score ?? 0);
-              const pct = parsedSteps.RISK_SCORE?.percentile ?? 0;
-              const tierStr = score > 0.6 ? 'HIGH' : score > 0.3 ? 'MEDIUM' : 'LOW';
-              fetch('/api/servicenow/create', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  employeeId: userId,
-                  anomalyTier: tierStr,
-                  anomalyScore: score,
-                  anomalyPercentile: pct,
-                  llmSummary: conclusion.substring(0, 300),
-                }),
-              })
-                .then(r => {
-                  if (!r.ok) return r.json().then(d => { throw new Error(d.error || 'HTTP ' + r.status); });
-                  return r.json();
-                })
-                .then(data => { setSnowIncident(data); setSnowLoading(false); })
-                .catch(err => { setSnowError(err.message); setSnowLoading(false); });
-            }}
-          />
-        )}
 
         {/* Signal cards — stream in sequentially as supporting evidence */}
         {parsedSteps.PROFILE         && <CategoryCard category="PROFILE"         data={parsedSteps.PROFILE}         />}
