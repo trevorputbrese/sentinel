@@ -17,7 +17,7 @@ spring:
       - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
-      - org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingAutoConfiguration
+      # OpenAiEmbeddingAutoConfiguration — no longer excluded; needed for similarity search
       - org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration
 
   # ── Phase 2/3 — Greenplum / PXF datasource ───────────────────────────────
@@ -51,6 +51,14 @@ spring:
           model: ${vcap.services.sentinel-llm.credentials.model:gemma3-4b}
           temperature: 0.3
           max-tokens: 2048
+      embedding:
+        # Embedding endpoint for similarity search (nomic-embed-text).
+        # Locally overridden in application-local.yml to point at Ollama.
+        # On CF, set via cf set-env or VCAP_SERVICES binding.
+        base-url: ${EMBEDDING_BASE_URL:http://localhost:0}
+        api-key: ${EMBEDDING_API_KEY:local-placeholder}
+        options:
+          model: ${EMBEDDING_MODEL:nomic-embed-text}
 
 # ── Phase 1 — CSV Configuration ───────────────────────────────────────────────
 # Single pre-aggregated Kaggle dataset: 118,614 rows × 22 columns.
@@ -85,6 +93,13 @@ sentinel:
     thresholds:
       files-burned-count: 5       # minimum total_files_burned to trigger signal
       hostility-level-min: 1      # minimum hostility_country_level to trigger travel signal
+
+  # ── Similarity search ─────────────────────────────────────────────────────
+  similarity:
+    use-pgvector: false           # enable only after pgvector confirmed on Greenplum
+    cache-embeddings: true
+    top-k-default: 5
+    csv-sample-size: 500          # sample top N by anomaly score in CSV mode
 
 # ── Actuator ──────────────────────────────────────────────────────────────────
 management:

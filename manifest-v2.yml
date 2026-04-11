@@ -1,0 +1,17 @@
+applications:
+  - name: sentinel-v2
+    memory: 1G
+    disk_quota: 1G
+    instances: 1
+    buildpacks: [java_buildpack_offline]
+    path: target/sentinel-0.0.1-SNAPSHOT.jar
+    health-check-type: http
+    health-check-http-endpoint: /actuator/health
+    env:
+      JBP_CONFIG_OPEN_JDK_JRE: '{ jre: { version: 21.+ } }'
+      SPRING_PROFILES_ACTIVE: cloud
+    services:
+      - sentinel-llm
+      - sentinel-hr-mcp-svc
+      - sentinel-case-mcp-svc
+      - sentinel-snow-mcp-svc

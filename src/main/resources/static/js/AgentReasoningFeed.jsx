@@ -388,12 +388,18 @@ function ErrorCard({ message }) {
 
 // ── Main component ─────────────────────────────────────────────────────────────
 
-function AgentReasoningFeed({ userId }) {
+function AgentReasoningFeed({ userId, onUserSelect }) {
   const [parsedSteps, setParsedSteps] = React.useState({});
   const [active,      setActive]      = React.useState(false);
   const [conclusion,  setConclusion]  = React.useState(null);
   const [finalScore,  setFinalScore]  = React.useState(null);
   const [streamErr,   setStreamErr]   = React.useState(null);
+  const [similarResults, setSimilarResults] = React.useState(null);
+  const [similarLoading, setSimilarLoading] = React.useState(false);
+  const [similarSource,  setSimilarSource]  = React.useState('');
+  const [snowIncident,  setSnowIncident]  = React.useState(null);
+  const [snowLoading,   setSnowLoading]   = React.useState(false);
+  const [snowError,     setSnowError]     = React.useState(null);
   const scrollRef = React.useRef(null);
 
   // Scroll to top whenever a new investigation starts
@@ -408,10 +414,17 @@ function AgentReasoningFeed({ userId }) {
     setConclusion(null);
     setFinalScore(null);
     setStreamErr(null);
+    setSimilarResults(null);
+    setSimilarLoading(false);
+    setSimilarSource('');
+    setSnowIncident(null);
+    setSnowLoading(false);
+    setSnowError(null);
     setActive(true);
 
     const url = '/api/agent/reasoning-stream?userId=' + encodeURIComponent(userId);
     const es  = new EventSource(url);
+    let completed = false;
 
     es.addEventListener('reasoning-step', e => {
       const parsed = parseStep(e.data);
@@ -421,6 +434,8 @@ function AgentReasoningFeed({ userId }) {
     });
 
     es.addEventListener('investigation-complete', e => {
+      if (completed) return;
+      completed = true;
       try {
         const data = JSON.parse(e.data);
         setConclusion(data.conclusion || '');
@@ -433,6 +448,8 @@ function AgentReasoningFeed({ userId }) {
     });
 
     es.addEventListener('error', e => {
+      if (completed) return;
+      completed = true;
       let msg = 'Stream error';
       try { msg = JSON.parse(e.data).message || msg; } catch (_) {}
       setStreamErr(msg);
@@ -440,8 +457,12 @@ function AgentReasoningFeed({ userId }) {
       es.close();
     });
 
+    // Prevent EventSource auto-reconnect from starting a duplicate investigation
     es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) setActive(false);
+      if (completed || es.readyState === EventSource.CLOSED) {
+        setActive(false);
+        es.close();
+      }
     };
 
     return () => es.close();
@@ -528,6 +549,43 @@ function AgentReasoningFeed({ userId }) {
           : active && <AssessmentPlaceholder />
         }
 
+        {/* ServiceNow escalation — only for CISO escalation conclusions */}
+        {conclusion && !active && (
+          <ServiceNowEscalation
+            conclusion={conclusion}
+            userId={userId}
+            riskData={parsedSteps.RISK_SCORE}
+            finalScore={finalScore}
+            incident={snowIncident}
+            loading={snowLoading}
+            error={snowError}
+            onCreateIncident={() => {
+              setSnowLoading(true);
+              setSnowError(null);
+              const score = finalScore !== null ? finalScore : (parsedSteps.RISK_SCORE?.score ?? 0);
+              const pct = parsedSteps.RISK_SCORE?.percentile ?? 0;
+              const tierStr = score > 0.6 ? 'HIGH' : score > 0.3 ? 'MEDIUM' : 'LOW';
+              fetch('/api/servicenow/create', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  employeeId: userId,
+                  anomalyTier: tierStr,
+                  anomalyScore: score,
+                  anomalyPercentile: pct,
+                  llmSummary: conclusion.substring(0, 300),
+                }),
+              })
+                .then(r => {
+                  if (!r.ok) return r.json().then(d => { throw new Error(d.error || 'HTTP ' + r.status); });
+                  return r.json();
+                })
+                .then(data => { setSnowIncident(data); setSnowLoading(false); })
+                .catch(err => { setSnowError(err.message); setSnowLoading(false); });
+            }}
+          />
+        )}
+
         {/* Signal cards — stream in sequentially as supporting evidence */}
         {parsedSteps.PROFILE         && <CategoryCard category="PROFILE"         data={parsedSteps.PROFILE}         />}
         {parsedSteps.PHYSICAL_ACCESS && <CategoryCard category="PHYSICAL_ACCESS" data={parsedSteps.PHYSICAL_ACCESS} />}
@@ -539,7 +597,199 @@ function AgentReasoningFeed({ userId }) {
           <RiskScoreCard data={parsedSteps.RISK_SCORE} tier={tier} score={computedScore} />
         )}
         {streamErr && <ErrorCard message={streamErr} />}
+
+        {/* Similarity search — visible after investigation completes */}
+        {conclusion && !active && (
+          <SimilaritySection
+            userId={userId}
+            results={similarResults}
+            loading={similarLoading}
+            source={similarSource}
+            onSearch={() => {
+              setSimilarLoading(true);
+              fetch('/api/similarity/' + encodeURIComponent(userId))
+                .then(r => r.json())
+                .then(data => {
+                  setSimilarResults(data.results || []);
+                  setSimilarSource(data.dataSource || '');
+                  setSimilarLoading(false);
+                })
+                .catch(() => {
+                  setSimilarResults([]);
+                  setSimilarSource('ERROR');
+                  setSimilarLoading(false);
+                });
+            }}
+            onInvestigate={onUserSelect}
+          />
+        )}
+
         <div style={{ height: 8 }} />
+      </div>
+    </div>
+  );
+}
+
+// ── ServiceNow escalation ──────────────────────────────────────────────────────
+
+const ESCALATION_PATTERNS = [
+  /ESCALATE_TO_CISO/i,
+  /escalate to the CISO/i,
+  /escalate to CISO/i,
+  /CISO immediately/i,
+  /immediate escalation/i,
+];
+
+function isEscalationWarranted(conclusion) {
+  if (!conclusion) return false;
+  return ESCALATION_PATTERNS.some(p => p.test(conclusion));
+}
+
+function ServiceNowEscalation({ conclusion, userId, riskData, finalScore, incident, loading, error, onCreateIncident }) {
+  if (!isEscalationWarranted(conclusion)) return null;
+
+  // Already created
+  if (incident) {
+    return (
+      <div className="snow-incident-card">
+        <div className="snow-incident-header">✓ ServiceNow Incident Created</div>
+        <div className="snow-incident-number">{incident.incidentNumber}</div>
+        <div className="snow-incident-details">
+          <span>Priority 1 — Critical</span>
+          <span className="sim-stat-sep">·</span>
+          <span>Assigned: {incident.assignmentGroup}</span>
+        </div>
+        <div className="snow-incident-details">
+          <span>SLA: {incident.sla}</span>
+          <span className="sim-stat-sep">·</span>
+          <span>State: {incident.state}</span>
+        </div>
+        <div className="snow-incident-meta">
+          ServiceNow integration active · Demo environment
+        </div>
+      </div>
+    );
+  }
+
+  // Error with retry
+  if (error) {
+    return (
+      <div style={{ marginTop: 12 }}>
+        <div className="snow-error">⚠ Failed to create incident — {error}</div>
+        <button className="snow-escalate-btn" onClick={onCreateIncident}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  // Button
+  return (
+    <button
+      className="snow-escalate-btn"
+      onClick={onCreateIncident}
+      disabled={loading}
+    >
+      {loading ? '⏳ Creating ServiceNow incident...' : '🎫 Create ServiceNow Incident'}
+    </button>
+  );
+}
+
+// ── Similarity search section ──────────────────────────────────────────────────
+
+const SOURCE_LABELS = {
+  CSV_SAMPLE:    'CSV Sample (500 records)',
+  GOLD_JAVA:     'Greenplum Gold Layer (500 employees)',
+  GOLD_PGVECTOR: 'Greenplum pgvector',
+};
+
+function simTierClass(tier) {
+  if (!tier) return 'low';
+  const u = tier.toUpperCase();
+  return u === 'HIGH' ? 'high' : u === 'MEDIUM' ? 'med' : 'low';
+}
+
+function SimilaritySection({ userId, results, loading, source, onSearch, onInvestigate }) {
+  // Not yet searched
+  if (!results && !loading) {
+    return (
+      <div className="sim-section">
+        <button className="btn-similarity" onClick={onSearch}>
+          🔍 Find Similar Behavioral Profiles
+        </button>
+      </div>
+    );
+  }
+
+  // Loading
+  if (loading) {
+    return (
+      <div className="sim-section">
+        <button className="btn-similarity btn-similarity-loading" disabled>
+          <span className="sim-spinner" /> Finding similar profiles…
+        </button>
+      </div>
+    );
+  }
+
+  // Results
+  const sourceLabel = SOURCE_LABELS[source] || source;
+
+  return (
+    <div className="sim-section">
+      <div className="sim-card">
+        <div className="sim-card-header">
+          <span className="sim-card-icon">🔍</span>
+          <div>
+            <span className="sim-card-title">Similar Behavioral Profiles</span>
+            <div className="sim-card-subtitle">
+              Top {results.length} matching {userId} pattern · Source: {sourceLabel}
+            </div>
+          </div>
+        </div>
+
+        {results.length === 0 ? (
+          <div className="sim-card-body sim-empty">No similar profiles found.</div>
+        ) : (
+          <div className="sim-card-body">
+            {results.map(r => {
+              const tc = simTierClass(r.anomalyTier);
+              const borderColor = tc === 'high' ? 'var(--risk-high)'
+                                : tc === 'med'  ? 'var(--risk-med)'
+                                : 'var(--risk-low)';
+              return (
+                <div key={r.employeeId} className="sim-result" style={{ borderLeftColor: borderColor }}>
+                  <div className="sim-result-top">
+                    <span className="sim-result-id">{r.employeeId}</span>
+                    <span className={`risk-badge badge-${tc}`}>
+                      <span className="badge-dot" />{r.anomalyTier}
+                    </span>
+                  </div>
+                  <div className="sim-result-stats">
+                    <span>Score: <strong>{Math.round(r.anomalyScore * 100)}</strong></span>
+                    <span className="sim-stat-sep">|</span>
+                    <span>Similarity: <strong className="sim-pct">{Math.round(r.similarityScore * 100)}%</strong></span>
+                    <span className="sim-stat-sep">|</span>
+                    <span>Cross-domain: {r.crossDomainAnomalyCount}</span>
+                  </div>
+                  {r.department && (
+                    <div className="sim-result-dept">{r.department}</div>
+                  )}
+                  <button
+                    className="btn-investigate-sim"
+                    onClick={e => { e.stopPropagation(); onInvestigate && onInvestigate(r.employeeId); }}
+                  >
+                    Investigate →
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="sim-footer">
+          Powered by nomic-embed-text · Tanzu GenAI Embeddings · Air-Gapped
+        </div>
       </div>
     </div>
   );

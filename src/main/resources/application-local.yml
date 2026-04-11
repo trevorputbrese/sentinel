@@ -1,0 +1,17 @@
+# Local development profile — Ollama LLM + Embeddings (OpenAI-compatible endpoint)
+spring:
+  ai:
+    openai:
+      base-url: http://localhost:11434
+      api-key: ollama
+      chat:
+        base-url: http://localhost:11434
+        options:
+          model: llama3.1:8b
+          temperature: 0.3
+          max-tokens: 2048
+      embedding:
+        base-url: http://localhost:11434
+        api-key: ollama
+        options:
+          model: nomic-embed-text
