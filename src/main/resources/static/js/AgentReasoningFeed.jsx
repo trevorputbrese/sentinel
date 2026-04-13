@@ -578,16 +578,15 @@ function AgentReasoningFeed({ userId, initialTier, onUserSelect }) {
                     const s = finalScore !== null ? finalScore : (parsedSteps.RISK_SCORE?.score ?? 0);
                     const pct = parsedSteps.RISK_SCORE?.percentile ?? 0;
                     const tierStr = s > 0.6 ? 'HIGH' : s > 0.3 ? 'MEDIUM' : 'LOW';
-                    fetch('/api/servicenow/create', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        employeeId: userId,
-                        anomalyTier: tierStr,
-                        anomalyScore: s,
-                        anomalyPercentile: pct,
-                        llmSummary: conclusion.substring(0, 300),
-                      }),
+                    const params = new URLSearchParams({
+                      employeeId: userId,
+                      anomalyTier: tierStr,
+                      anomalyScore: s,
+                      anomalyPercentile: pct,
+                      llmSummary: conclusion.substring(0, 200),
+                    });
+                    fetch('/api/servicenow/create?' + params.toString(), {
+                      headers: { 'Accept': 'application/json' },
                     })
                       .then(r => {
                         if (!r.ok) return r.json().then(d => { throw new Error(d.error || 'HTTP ' + r.status); });

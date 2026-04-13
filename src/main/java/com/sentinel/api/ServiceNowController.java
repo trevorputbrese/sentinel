@@ -28,13 +28,13 @@ public class ServiceNowController {
         this.auditLogService = auditLogService;
     }
 
-    @PostMapping("/create")
-    public ResponseEntity<?> createIncident(@RequestBody Map<String, Object> body) {
-        String employeeId = (String) body.get("employeeId");
-        String anomalyTier = (String) body.get("anomalyTier");
-        double anomalyScore = ((Number) body.getOrDefault("anomalyScore", 0.0)).doubleValue();
-        double anomalyPercentile = ((Number) body.getOrDefault("anomalyPercentile", 0.0)).doubleValue();
-        String llmSummary = (String) body.get("llmSummary");
+    @GetMapping("/create")
+    public ResponseEntity<?> createIncident(
+            @RequestParam String employeeId,
+            @RequestParam(required = false, defaultValue = "UNKNOWN") String anomalyTier,
+            @RequestParam(required = false, defaultValue = "0") double anomalyScore,
+            @RequestParam(required = false, defaultValue = "0") double anomalyPercentile,
+            @RequestParam(required = false) String llmSummary) {
 
         if (employeeId == null || employeeId.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "employeeId is required"));
