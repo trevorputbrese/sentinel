@@ -13,7 +13,7 @@
 #   [ ] VCF_AI_BASE_URL env var — point to provisioned VCF 9 Private AI GPU endpoint
 ---
 applications:
-  - name: sentinel
+  - name: sentinel-agentic
     memory: 1G
     disk_quota: 1G    # 512 MB base + headroom for bundled CSV dataset files
     instances: 1
@@ -33,18 +33,17 @@ applications:
       # VCF_AI_CHAT_MODEL: mistral
       # VCF_AI_EMBED_MODEL: nomic-embed-text
 
-      # ── Phase 2 — Greenplum / PXF ──────────────────────────────────────────
-      # Uncomment and set when the Tanzu Data Intelligence tile is provisioned.
-      # Prefer Credhub binding for GP_PASSWORD rather than cf set-env.
-      # GP_HOST: greenplum.service.internal
-      # GP_PORT: "5432"
-      # GP_DB: sentinel_dl
-      # GP_USER: sentinel_user
-      # GP_PASSWORD: (set via cf set-env or Credhub binding)
+      # ── Greenplum / PXF ────────────────────────────────────────────────────
+      GP_HOST: gp-cdw.trvcloud.com
+      GP_PORT: "5432"
+      GP_DB: sentinel_tdi
+      GP_USER: gpadmin
+      # GP_PASSWORD: set via cf set-env after push
 
-    # ── Phase 2 — marketplace service bindings ────────────────────────────────
-    # Uncomment each service as it is provisioned in the Tanzu marketplace.
-    # services:
+    services:
+      - sentinel-llm         # GenAI llama3.2 — credentials injected via VCAP_SERVICES
+      - sentinel-embeddings  # GenAI nomic-embed-text — wired via EmbeddingCfEnvPostProcessor
+    # ── Phase 3 — additional marketplace bindings (when provisioned) ──────────
     #   - sentinel-greenplum   # Tanzu Data Intelligence / Greenplum service instance
     #   - sentinel-mysql       # HR source (PXF external table target)
     #   - sentinel-s3          # S3/Parquet network-log store

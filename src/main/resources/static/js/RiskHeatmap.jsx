@@ -212,7 +212,7 @@ function RiskHeatmap({ onUserSelect, selectedUserId, onStatsChange }) {
                 <tr
                   key={score.userId}
                   className={selected ? 'row-selected' : ''}
-                  onClick={() => onUserSelect(score.userId)}
+                  onClick={() => onUserSelect(score.userId, score.tier)}
                 >
                   <td className="td-rank">{rank}</td>
                   <td className="td-userid">{score.userId}</td>
@@ -244,7 +244,7 @@ function RiskHeatmap({ onUserSelect, selectedUserId, onStatsChange }) {
                   <td>
                     <button
                       className={`btn-investigate${selected ? ' btn-active' : ''}`}
-                      onClick={e => { e.stopPropagation(); onUserSelect(score.userId); }}
+                      onClick={e => { e.stopPropagation(); onUserSelect(score.userId, score.tier); }}
                     >
                       Investigate
                     </button>

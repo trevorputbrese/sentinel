@@ -302,7 +302,7 @@ function RiskScoreCard({ data, tier, score }) {
 
 function AssessmentCard({ conclusion, tier, riskData, score, snowSlot }) {
   const { body, action } = parseConclusion(conclusion);
-  const t = tier || (score != null ? riskTier(score) : 'low');
+  const t = tier || 'low';
   const headerColor = t === 'high' ? 'var(--risk-high)' : t === 'med' ? 'var(--risk-med)' : 'var(--risk-low)';
   const headerBg    = t === 'high' ? 'var(--risk-high-bg)' : t === 'med' ? 'var(--risk-med-bg)' : 'var(--risk-low-bg)';
 
@@ -353,6 +353,15 @@ function AssessmentCard({ conclusion, tier, riskData, score, snowSlot }) {
 }
 
 function AssessmentPlaceholder() {
+  const [model, setModel] = React.useState('');
+
+  React.useEffect(() => {
+    fetch('/api/health/sovereignty')
+      .then(r => r.json())
+      .then(d => { if (d.llmModel) setModel(d.llmModel); })
+      .catch(() => {});
+  }, []);
+
   return (
     <div className="inv-card assessment-placeholder">
       <div className="inv-card-header" style={{ background: '#f9fafb' }}>
@@ -364,7 +373,7 @@ function AssessmentPlaceholder() {
           <span className="assessment-analyzing-dot" />
           <span className="assessment-analyzing-dot" />
           <span className="assessment-analyzing-dot" />
-          <span className="assessment-analyzing-text">gemma3-4b is reasoning…</span>
+          <span className="assessment-analyzing-text">{model ? `${model} is reasoning…` : 'AI is reasoning…'}</span>
         </div>
       </div>
     </div>
@@ -391,7 +400,7 @@ function ErrorCard({ message }) {
 
 // ── Main component ─────────────────────────────────────────────────────────────
 
-function AgentReasoningFeed({ userId, onUserSelect }) {
+function AgentReasoningFeed({ userId, initialTier, onUserSelect }) {
   const [parsedSteps, setParsedSteps] = React.useState({});
   const [active,      setActive]      = React.useState(false);
   const [conclusion,  setConclusion]  = React.useState(null);
@@ -490,9 +499,9 @@ function AgentReasoningFeed({ userId, onUserSelect }) {
   const profile      = parsedSteps.PROFILE || {};
   const riskData     = parsedSteps.RISK_SCORE;
   const computedScore = finalScore !== null ? finalScore : (riskData?.score ?? null);
-  // Tier: prefer RISK_SCORE step tier, fall back to deriving from score
-  const tier         = normalizeTier(riskData?.tier)
-                    || (computedScore !== null ? riskTier(computedScore) : null);
+  // Tier: backend RISK_SCORE step is authoritative — never re-derive from score in the frontend.
+  // Fall back to initialTier (from heatmap row) while RISK_SCORE step hasn't arrived yet.
+  const tier         = normalizeTier(riskData?.tier) || normalizeTier(initialTier);
 
   const statusClass = active    ? 'status-active'   :
                       streamErr ? 'status-error'     : 'status-complete';

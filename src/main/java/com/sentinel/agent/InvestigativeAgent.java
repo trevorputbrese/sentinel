@@ -62,6 +62,28 @@ public class InvestigativeAgent {
             - Be concise. Three to five paragraphs maximum.
             """;
 
+    private static final String COLLECT_THEN_REASON_PROMPT_TEMPLATE = """
+            You are a federal insider threat investigator for a sovereign AI program \
+            operating on VCF 9 Private AI infrastructure.
+
+            The following signal data has been collected across all investigation domains \
+            for employee %s. Analyze the evidence and write an investigation assessment.
+
+            COLLECTED EVIDENCE:
+            %s
+
+            Your assessment must include:
+            - Summary of the most significant findings, referencing actual values from the evidence above
+            - Cross-domain signal correlation (which signals reinforce each other)
+            - Recommended action: MONITOR, REVIEW, or ESCALATE_TO_CISO
+            - Justification for your recommendation
+
+            Rules:
+            - Reference actual values from the evidence. Do not fabricate numbers.
+            - Scores are statistical deviation from k-means cluster norms, not rule violations.
+            - Be concise. Three to five paragraphs maximum.
+            """;
+
     private final ChatClient chatClient;   // null when GenAI endpoint is not configured
     private final EmployeeRiskWindowIngestionService ingestionService;
     private final RiskScoringService riskScoringService;
@@ -116,12 +138,12 @@ public class InvestigativeAgent {
                 pattern = "AGENTIC";
                 log.info("ToolCalling complete for userId={} — {} tool calls made", userId, steps.size());
             } catch (Exception ex) {
-                log.warn("ToolCalling failed ({}) — activating Collect Then Reason fallback", ex.getMessage());
-                stepCallback.accept("[FALLBACK] ToolCalling unavailable — running fixed signal collection");
+                log.warn("ToolCalling failed ({}) — activating Collect Then Reason", ex.getMessage());
+                stepCallback.accept("[COLLECT_THEN_REASON] ToolCalling unavailable — running fixed signal collection");
                 steps.clear();
                 runCollectThenReason(userId, tools);
-                conclusion = ruleBasedConclusion(tools);
-                pattern = "FALLBACK";
+                conclusion = llmNarrativeFromEvidence(userId, steps, tools);
+                pattern = "COLLECT_THEN_REASON";
             }
         } else {
             log.debug("No ChatClient — using Collect Then Reason");
@@ -243,6 +265,26 @@ public class InvestigativeAgent {
         tools.getCommunicationsSignals(userId);
         tools.getBehavioralSignals(userId);
         tools.getAnomalyScore(userId);
+    }
+
+    /**
+     * Sends the collected evidence block to the LLM as a plain-text prompt (no tool calling).
+     * Works with any chat model. Falls back to rule-based conclusion if the LLM call fails.
+     */
+    private String llmNarrativeFromEvidence(String userId, List<String> steps, InvestigativeTools tools) {
+        String evidence = String.join("\n", steps);
+        String prompt = COLLECT_THEN_REASON_PROMPT_TEMPLATE.formatted(userId, evidence);
+        try {
+            String narrative = chatClient.prompt()
+                    .user(prompt)
+                    .call()
+                    .content();
+            log.info("Collect Then Reason LLM narrative generated for userId={}", userId);
+            return narrative;
+        } catch (Exception ex) {
+            log.warn("LLM narrative failed in Collect Then Reason ({}) — using rule-based conclusion", ex.getMessage());
+            return ruleBasedConclusion(tools);
+        }
     }
 
     private String ruleBasedConclusion(InvestigativeTools tools) {

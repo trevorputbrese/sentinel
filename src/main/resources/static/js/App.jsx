@@ -6,6 +6,7 @@
  */
 function App() {
   const [selectedUserId, setSelectedUserId] = React.useState(null);
+  const [selectedUserTier, setSelectedUserTier] = React.useState(null);
   const [stats, setStats] = React.useState({ total: 0, high: 0, med: 0, low: 0 });
   const [activeTab, setActiveTab] = React.useState('dashboard');
   const [auditCount, setAuditCount] = React.useState(0);
@@ -86,13 +87,13 @@ function App() {
       <main className="dashboard-main" style={activeTab !== 'dashboard' ? { display: 'none' } : undefined}>
         <section className="panel left-panel">
           <RiskHeatmap
-            onUserSelect={setSelectedUserId}
+            onUserSelect={(id, tier) => { setSelectedUserId(id); setSelectedUserTier(tier || null); }}
             selectedUserId={selectedUserId}
             onStatsChange={setStats}
           />
         </section>
         <section className="panel right-panel">
-          <AgentReasoningFeed userId={selectedUserId} onUserSelect={setSelectedUserId} />
+          <AgentReasoningFeed userId={selectedUserId} initialTier={selectedUserTier} onUserSelect={(id, tier) => { setSelectedUserId(id); setSelectedUserTier(tier || null); }} />
         </section>
       </main>
 
