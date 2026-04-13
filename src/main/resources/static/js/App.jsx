@@ -93,7 +93,7 @@ function App() {
           />
         </section>
         <section className="panel right-panel">
-          <AgentReasoningFeed userId={selectedUserId} initialTier={selectedUserTier} onUserSelect={(id, tier) => { setSelectedUserId(id); setSelectedUserTier(tier || null); }} />
+          <AgentReasoningFeed key={selectedUserId} userId={selectedUserId} initialTier={selectedUserTier} onUserSelect={(id, tier) => { setSelectedUserId(id); setSelectedUserTier(tier || null); }} />
         </section>
       </main>
 
