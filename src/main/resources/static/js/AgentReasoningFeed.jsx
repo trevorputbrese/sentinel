@@ -499,9 +499,14 @@ function AgentReasoningFeed({ userId, initialTier, onUserSelect }) {
   const profile      = parsedSteps.PROFILE || {};
   const riskData     = parsedSteps.RISK_SCORE;
   const computedScore = finalScore !== null ? finalScore : (riskData?.score ?? null);
-  // Tier: backend RISK_SCORE step is authoritative — never re-derive from score in the frontend.
-  // Fall back to initialTier (from heatmap row) while RISK_SCORE step hasn't arrived yet.
-  const tier         = normalizeTier(riskData?.tier) || normalizeTier(initialTier);
+  // Tier priority:
+  //   1. RISK_SCORE SSE step — most authoritative (backend-computed)
+  //   2. initialTier — tier passed from heatmap row at click time
+  //   3. riskTier(computedScore) — last resort when both above are missing,
+  //      but ONLY when score > 0 so riskTier(0) can never silently produce 'low'
+  const tier = normalizeTier(riskData?.tier)
+             || normalizeTier(initialTier)
+             || (computedScore !== null && computedScore > 0 ? riskTier(computedScore) : null);
 
   const statusClass = active    ? 'status-active'   :
                       streamErr ? 'status-error'     : 'status-complete';
@@ -792,7 +797,7 @@ function SimilaritySection({ userId, results, loading, source, onSearch, onInves
                   )}
                   <button
                     className="btn-investigate-sim"
-                    onClick={e => { e.stopPropagation(); onInvestigate && onInvestigate(r.employeeId); }}
+                    onClick={e => { e.stopPropagation(); onInvestigate && onInvestigate(r.employeeId, r.anomalyTier); }}
                   >
                     Investigate →
                   </button>
