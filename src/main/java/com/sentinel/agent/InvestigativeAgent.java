@@ -4,9 +4,11 @@ import com.sentinel.model.AgentReport;
 import com.sentinel.model.EmployeeRiskWindow;
 import com.sentinel.model.InvestigationAuditEntry;
 import com.sentinel.model.RiskScore;
+import com.sentinel.model.SimilarEmployee;
 import com.sentinel.service.AuditLogService;
 import com.sentinel.service.EmployeeRiskWindowIngestionService;
 import com.sentinel.service.RiskScoringService;
+import com.sentinel.service.SimilaritySearchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -88,17 +90,20 @@ public class InvestigativeAgent {
     private final EmployeeRiskWindowIngestionService ingestionService;
     private final RiskScoringService riskScoringService;
     private final AuditLogService auditLogService;
+    private final SimilaritySearchService similaritySearchService;
 
     public InvestigativeAgent(
             @Autowired(required = false) ChatClient.Builder chatClientBuilder,
             EmployeeRiskWindowIngestionService ingestionService,
             RiskScoringService riskScoringService,
             AuditLogService auditLogService,
+            SimilaritySearchService similaritySearchService,
             @Value("${spring.ai.openai.chat.options.model:gemma3-4b}") String chatModel) {
         this.chatClient = chatClientBuilder != null ? chatClientBuilder.build() : null;
         this.ingestionService = ingestionService;
         this.riskScoringService = riskScoringService;
         this.auditLogService = auditLogService;
+        this.similaritySearchService = similaritySearchService;
         if (this.chatClient != null) {
             log.info("LLM MODE: ChatClient wired to {} (ToolCalling enabled)", chatModel);
         } else {
@@ -224,6 +229,17 @@ public class InvestigativeAgent {
                 ? conclusion.substring(0, 200) + "…"
                 : conclusion;
 
+        // Populate similar cases for the audit record
+        List<String> similarIds = List.of();
+        String similarityDataSource = null;
+        try {
+            List<SimilarEmployee> similar = similaritySearchService.findSimilar(userId, 5);
+            similarIds = similar.stream().map(SimilarEmployee::employeeId).toList();
+            similarityDataSource = similaritySearchService.getActiveMode();
+        } catch (Exception ex) {
+            log.warn("Similarity search skipped for audit entry ({}): {}", userId, ex.getMessage());
+        }
+
         return new InvestigationAuditEntry(
                 UUID.randomUUID().toString(),
                 Instant.now(),
@@ -239,8 +255,8 @@ public class InvestigativeAgent {
                 null,
                 pattern,
                 toolCallSequence,
-                null,
-                null
+                similarIds,
+                similarityDataSource
         );
     }
 
