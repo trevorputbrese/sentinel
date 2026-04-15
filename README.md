@@ -2,7 +2,7 @@
 
 An AI-driven Insider Threat Program built on VMware Tanzu / VCF 9. Spring Boot 3.4 + Spring AI + Greenplum Lakehouse + Tanzu GenAI — deployed to Cloud Foundry.
 
-![Project Sentinel Dashboard](sentinel.png)
+![Project Sentinel Dashboard](screenshot.png)
 
 ---
 
