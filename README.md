@@ -1,6 +1,20 @@
-# Project Sentinel
+# Project Sentinel — AI-Driven Insider Threat Command Center
 
-An AI-driven Insider Threat Program built on VMware Tanzu / VCF 9. Spring Boot 3.4 + Spring AI + Greenplum Lakehouse + Tanzu GenAI — deployed to Cloud Foundry.
+**A sovereign AI platform for federal insider threat programs that streams live agentic investigations, behavioral risk scoring, and M-25-21-compliant audit trails — all running air-gapped on VMware Cloud Foundation with no constituent or personnel data ever leaving agency-controlled infrastructure.**
+Built on the Tanzu Data Intelligence medallion architecture (Bronze → Silver → Gold), Sentinel ingests behavioral signals across eight enterprise domains, runs MADlib k-means anomaly scoring directly inside Greenplum, and surfaces a ranked risk heatmap to analysts in real time through a Spring AI investigative agent.
+
+---
+
+## Key Capabilities
+
+- **Tanzu GenAI (gemma3-4b, air-gapped)** — The Spring AI `InvestigativeAgent` uses the Tanzu GenAI service broker to run LLM inference on-premise via an OpenAI-compatible endpoint. The `GenAIChatCfEnvProcessor` maps `VCAP_SERVICES` credentials to Spring AI properties at startup — zero code changes when the model is upgraded.
+- **Tanzu Data Intelligence / Greenplum Gold Layer** — Risk scores are consumed directly from `insider_threat_gold.employee_risk_features`, the MADlib kmeanspp output table. The application never recomputes scores — Greenplum is the inference engine, and `RiskScoringService` routes to the Gold path automatically when `GP_HOST` is set.
+- **Spring AI Collect Then Reason Pattern** — Java orchestrates seven sequential signal tool calls (Profile → Physical Access → Network → Exfiltration → Communications → Behavioral → Anomaly Score), emitting each result to an SSE stream immediately. The LLM then narrates a grounded investigation report from the collected evidence — compatible with any chat model, no ToolCalling API required.
+- **nomic-embed-text Behavioral Similarity Search** — `SimilaritySearchService` generates embeddings of each employee's behavioral feature vector and runs cosine similarity search (Java fallback) or pgvector `<->` distance queries (Gold path) to surface behaviorally similar cases, wired via the `sentinel-embeddings` GenAI service binding.
+
+---
+
+## Screenshot
 
 ![Project Sentinel Dashboard](screenshot.png)
 
@@ -8,224 +22,129 @@ An AI-driven Insider Threat Program built on VMware Tanzu / VCF 9. Spring Boot 3
 
 ## Demo Narrative
 
-> "Classical ML finds the signal. The data warehouse is the inference engine. Generative AI explains it to the analyst."
+### Step 1 — The Setup
+An analyst opens the Sentinel Command Center. The Risk Heatmap is populated from the Greenplum Gold layer — `insider_threat_gold.employee_risk_features`, queried for the most recent 7-day rolling window. Each tile represents one employee, color-coded HIGH / MEDIUM / LOW by MADlib anomaly percentile (≥90th = HIGH, ≥50th = MEDIUM). The SovereigntyPulse indicator in the header confirms the LLM endpoint is local VCF infrastructure, not a commercial cloud API. The analyst clicks a HIGH-tier employee.
 
-Sentinel demonstrates three capabilities working together:
+### Step 2 — The Action
+`InvestigativeAgent` launches a full Collect Then Reason investigation, streaming seven evidence cards live to the right panel via SSE:
 
-- **Classical ML at the data layer** — MADlib k-means runs inside Greenplum. No external model server. Compute goes to the data. Each employee receives an anomaly score per 7-day rolling window based on distance from their k-means cluster centroid across 13 behavioral features.
+1. **Profile** — Employee ID, department, position, seniority, contractor status, and computed anomaly tier from the Gold layer
+2. **Physical Access** — Badge swipe outlier score, after-hours PACS score, impossible travel flag
+3. **Network** — VPN anomaly score, after-hours network activity score
+4. **Exfiltration** — USB exfiltration score, file movement outlier, cloud upload outlier
+5. **Communications** — Message volume delta, external recipient ratio
+6. **Behavioral** — Sentiment trend, clearance anomaly flag
+7. **Anomaly Score** — MADlib k-means centroid distance, percentile rank, cluster assignment, cross-domain anomaly count
 
-- **Sovereign AI** — A locally-hosted `gemma3-4b` model on Tanzu GenAI produces the investigation narrative. Zero cloud API calls in the production path. The `SovereigntyPulse` indicator in the dashboard header confirms the LLM endpoint is local (EO 14110 compliant).
+Once all signals are collected, the `gemma3-4b` model (temperature 0.3, max 2048 tokens) generates a grounded narrative — referencing actual signal values, correlating cross-domain evidence, and concluding with a recommendation: `MONITOR`, `REVIEW`, or `ESCALATE_TO_CISO`. Simultaneously, `SimilaritySearchService` surfaces the top-5 behaviorally similar employees for comparative context.
 
-- **Analyst UX** — When an analyst clicks Investigate, a live SSE stream renders 7 evidence cards one by one, followed by an Assessment card with the LLM's evidence-grounded narrative and a recommended action (escalate, monitor, or no action).
-
----
-
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│           React Dashboard                                            │
-│   RiskHeatmap (table)  ·  AgentReasoningFeed (SSE)  ·  SovereigntyPulse │
-└────────────────────────────────┬─────────────────────────────────────┘
-                                 │  REST + Server-Sent Events
-┌────────────────────────────────┴─────────────────────────────────────┐
-│           Spring Boot 3.4                                            │
-│   RiskScoreController  ·  AgentController  ·  HealthController       │
-│                                                                      │
-│   InvestigativeAgent — "Collect Then Reason" (two-phase)            │
-│     Phase 1: 7 signal tools called in Java → SSE events emitted live │
-│     Phase 2: LLM receives full evidence block → narrative conclusion  │
-│     Fallback: rule-based conclusion when LLM unavailable             │
-└────────────────────────────────┬─────────────────────────────────────┘
-                                 │  JDBC (conditional on GP_HOST)
-┌────────────────────────────────┴─────────────────────────────────────┐
-│           Data Layer                                                 │
-│                                                                      │
-│   Greenplum Gold  (active when GP_HOST is set)                       │
-│     insider_threat_gold.employee_risk_features                       │
-│     MADlib k-means output: anomaly_score · percentile · cluster_id  │
-│     500 employees · 7-day rolling windows · 5 clusters              │
-│                                                                      │
-│   CSV Fallback  (when GP_HOST is absent)                             │
-│     insider_threat_clean_dataset.csv — 118,614 rows                 │
-│     Rs = Σ(weight · signal) formula applied per row                 │
-└────────────────────────────────┬─────────────────────────────────────┘
-                                 │  CF GenAI service binding
-┌────────────────────────────────┴─────────────────────────────────────┐
-│           Tanzu GenAI  (gemma3-4b · local · air-gapped)              │
-└──────────────────────────────────────────────────────────────────────┘
-```
+### Step 3 — The Result
+The completed investigation is logged to the in-memory audit trail per OMB M-25-21 high-impact AI audit requirements: employee ID, department, anomaly tier, score, percentile, LLM recommendation, investigation pattern (`COLLECT_THEN_REASON` / `AGENTIC` / `FALLBACK`), tool call sequence, similar employee IDs, and a 200-character LLM narrative summary. If the analyst escalates, a ServiceNow incident is created via `GET /api/servicenow/create` with all signal context attached. The Audit Log tab shows a full timestamped trail, exportable as CSV, with replay buttons that re-run any prior investigation on demand.
 
 ---
 
-## The "Collect Then Reason" AI Pattern
+## Technical Architecture
 
-Sentinel uses a two-phase pattern designed to work with any chat model — including models that do not support tool-calling APIs (e.g., `gemma3-4b` on Tanzu GenAI).
+> **Runtime:** Java 21, Spring Boot 3.4, Spring AI 1.0, React 18 (no build step — Babel standalone + UMD)
+>
+> **Data Architecture — Medallion (Sentinel-TDI):**
+> The data pipeline ([siva-edaichamy/Sentinel-TDI](https://github.com/siva-edaichamy/Sentinel-TDI)) runs on Greenplum 7.x + MADlib 2.2, orchestrated by Apache Airflow 2.9:
+> - **Bronze** — Raw events from 8 enterprise domains (badge, network, device, file, email, HR, OSINT sentiment, financial stress) stored in MinIO/S3, accessed via PXF 3.0 external tables
+> - **Silver** — Identity resolution layer: translates `badge_id`, `machine_id`, and `email` to a canonical `employee_id` with daily granularity and full data lineage
+> - **Gold** — `insider_threat_gold.employee_risk_features`: 7-day rolling cross-domain feature windows with MADlib kmeanspp anomaly scores (centroid distance = risk score), percentile ranks, and cluster assignments. **This is the authoritative source — the application never recomputes scores.**
+>
+> **AI Investigation Pattern:** `InvestigativeAgent` uses Spring AI's `ChatClient` in Collect Then Reason mode. All seven signal tools call `EmployeeRiskWindowIngestionService`, which queries the Gold layer when `GP_HOST` is set or falls back to a bundled Kaggle CSV (`csv-fallback-v1` model run ID). `RiskScoringService.scoreFromWindow()` routes to `scoreFromGoldWindow()` (reads MADlib output directly) or `scoreFromCsvWindow()` (applies the configurable `Rs = Σ(w_a · A_i)` formula from `application.yml` weights).
+>
+> **VCF Private AI Foundation:** `sentinel-llm` (gemma3-4b) and `sentinel-embeddings` (nomic-embed-text) are bound as CF marketplace services. `GenAIChatCfEnvProcessor` injects `spring.ai.openai.chat.base-url` and `api-key` from `VCAP_SERVICES`. If the LLM endpoint is unreachable, `InvestigativeAgent` automatically falls back to the rule-based `FALLBACK` pattern — no manual intervention required.
+>
+> **Similarity Search:** `SimilaritySearchService` operates in three modes: `CSV_SAMPLE` (local dev — top 500 by anomaly score, Java cosine similarity), `GOLD_JAVA` (CF without pgvector — all Gold employees, Java cosine), `GOLD_PGVECTOR` (CF with pgvector — `feature_vector <-> ?::vector` distance query in Greenplum).
 
-**Phase 1 — Signal Collection (Java)**
+**Tanzu Platform service bindings:**
 
-All 7 signal domains are collected in Java, in sequence. Each result is emitted to the SSE stream immediately so the analyst sees evidence cards appear live:
+| CF Service | Model | Purpose |
+|---|---|---|
+| `sentinel-llm` | gemma3-4b | Investigation narrative generation, evidence reasoning |
+| `sentinel-embeddings` | nomic-embed-text | Behavioral feature vector embeddings for similarity search |
+| `sentinel-greenplum` *(Phase 4)* | Greenplum 7 + MADlib | Gold layer risk features, pgvector similarity |
 
-1. **Profile** — anomaly tier, k-means cluster, cross-domain count, window date
-2. **Physical Access** — badge swipes outlier, after-hours PACS score, impossible travel flag
-3. **Network** — VPN anomaly score, after-hours network score
-4. **Exfiltration** — USB score, file movement outlier, cloud upload outlier
-5. **Communications** — volume delta, external comms ratio
-6. **Behavioral** — sentiment trend, clearance anomaly flag
-7. **Anomaly Score** — MADlib k-means score, percentile rank, tier, cluster assignment
-
-**Phase 2 — Reasoning (LLM or fallback)**
-
-The full evidence block is sent to the LLM as a plain-text prompt. The LLM produces a 3–5 paragraph narrative grounded in the actual collected values, ending with a recommended action. If the LLM is unavailable (endpoint not bound or timeout), a deterministic rule-based conclusion is produced instead.
-
-This pattern works universally: the LLM receives data, it does not call tools.
-
----
-
-## Frontend Components
-
-**RiskHeatmap** fetches `/api/users/risk-scores` on load and renders a sortable, paginated table of all employees ranked by risk score. Each row shows the employee ID, department, score (0–100), risk tier badge (HIGH / MEDIUM / LOW), contributing signal tags, and an Investigate button. Clicking Investigate opens the investigation panel on the right.
-
-**AgentReasoningFeed** opens an SSE stream to `/api/agent/reasoning-stream?userId=...` and renders each incoming step as a card. The Assessment card appears first at the top with a pulsing "gemma3-4b is reasoning…" placeholder while signals stream in below. When the LLM narrative arrives it replaces the placeholder in place. The Assessment card shows a MADlib stat line (score · percentile · CISO Escalation for HIGH), the narrative split into paragraphs, and a tier-coloured Recommended Action callout.
-
-**SovereigntyPulse** polls `/api/health/sovereignty` every 30 seconds and renders a status pill in the header: green `SOVEREIGN` when the LLM endpoint is a local VCF 9 address, amber `NON-SOVEREIGN` if a cloud provider domain is detected, gray `Checking…` on startup.
+> **Risk scoring weights** (CSV fallback path, externalized to `application.yml` — not hardcoded):
+> `files-burned: 0.30` · `after-hours-access: 0.25` · `travel-risk: 0.25` · `personal-risk-flag: 0.20`
 
 ---
 
-## Data Layers (Medallion Architecture)
+## Local Development
 
-The Greenplum Gold layer is produced by an Airflow pipeline with a Bronze → Silver → Gold medallion architecture:
+**Prerequisites:** Docker, Java 21, Maven 3.9+
 
-- **Bronze** — Raw synthetic events in source-native formats (PACS badge JSON, DLP file events, network logs, HR CSV, comms metadata, social sentiment). No identity resolution. No derived features.
-- **Silver** — Identity resolution: all source-native identifiers (`badge_id`, `machine_id`, `email_address`) are mapped to a common `employee_id` spine. One Greenplum table per domain. Daily grain. Full lineage on every row.
-- **Gold** — Cross-domain feature derivation and MADlib anomaly scoring. Grain: `employee_id + window_end_date` (7-day rolling window). 13 derived features per employee per window. MADlib k-means (k=5) trains on normalized feature vectors; distance from assigned centroid = anomaly score.
-
-The app reads only from the Gold table. Bronze and Silver are pipeline concerns.
-
-**Tier derivation** (single formula in `RiskScoringService.tierFromPercentile()`):
-
-| Percentile | Tier |
-|---|---|
-| ≥ 90 | HIGH |
-| 50 – 89 | MEDIUM |
-| < 50 | LOW |
-
-**CSV fallback** (when `GP_HOST` is not set) applies the configurable Rs formula:
-
-```
-Rs = (0.30 × usb_exfil) + (0.25 × after_hours) + (0.25 × travel_risk) + (0.20 × personal_risk)
-```
-
-Weights are externalized to `application.yml` — nothing is hardcoded.
-
----
-
-## Getting Started
-
-### Local — CSV mode (no Greenplum required)
+**1. Start Postgres (optional — for Gold layer local testing):**
 
 ```bash
-git clone https://github.com/jglow/sentinel.git
-cd sentinel
-mvn clean package -DskipTests
-java -jar target/sentinel-0.0.1-SNAPSHOT.jar
+docker run -d \
+  --name sentinel-postgres \
+  -e POSTGRES_DB=sentinel_tdi \
+  -e POSTGRES_USER=gpadmin \
+  -e POSTGRES_PASSWORD=changeme \
+  -p 5432:5432 \
+  pgvector/pgvector:pg16
 ```
 
-Open http://localhost:8080. The risk table loads from the bundled CSV dataset. The Investigation panel runs in rule-based fallback mode (no LLM call). The SovereigntyPulse shows `OFFLINE`.
+> If `GP_HOST` is not set, the app falls back automatically to the bundled Kaggle CSV dataset (`classpath:data/insider_threat_clean_dataset.csv`). No database required for local demo mode.
 
-### Cloud Foundry deployment
+**2. Run (CSV fallback mode — no external services needed):**
 
 ```bash
-mvn clean package -DskipTests
-cf push sentinel -f manifest.yml
+mvn spring-boot:run
 ```
 
-### Activating Greenplum Gold layer
+Open `http://localhost:8080`. The Risk Heatmap will populate from the CSV dataset. LLM calls will fall back to rule-based assessment unless a local Ollama endpoint is configured:
 
 ```bash
-cf set-env sentinel GP_HOST <greenplum-host>
+# Optional: wire a local LLM via Ollama
+export SPRING_AI_OPENAI_CHAT_BASE_URL=http://localhost:11434/v1
+export SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL=gemma3:4b
+export SPRING_AI_OPENAI_API_KEY=ollama
+mvn spring-boot:run
+```
+
+---
+
+## Deployment
+
+**1. Create required CF services:**
+
+```bash
+# Tanzu GenAI — LLM (gemma3-4b)
+cf create-service genai-for-tanzu-platform gemma3-4b sentinel-llm
+
+# Tanzu GenAI — Embeddings (nomic-embed-text)
+cf create-service genai-for-tanzu-platform nomic-embed-text sentinel-embeddings
+```
+
+**2. Set Greenplum credentials (Phase 4 — when Gold layer is confirmed populated):**
+
+```bash
+cf set-env sentinel GP_HOST gp-cdw.trvcloud.com
 cf set-env sentinel GP_PORT 5432
-cf set-env sentinel GP_DB sentinel_dl
-cf set-env sentinel GP_USER <user>
+cf set-env sentinel GP_DB   sentinel_tdi
+cf set-env sentinel GP_USER gpadmin
 cf set-env sentinel GP_PASSWORD <password>
+```
+
+**3. Build and push:**
+
+```bash
+mvn -q package -DskipTests
+cf push
+```
+
+The `manifest.yml` binds `sentinel-llm` and `sentinel-embeddings` automatically. `GenAIChatCfEnvProcessor` wires the GenAI credentials from `VCAP_SERVICES`. When `GP_HOST` is set, `EmployeeRiskWindowIngestionService` switches from CSV fallback to the Greenplum Gold layer — no code changes, no restage required beyond setting the env vars.
+
+**To swap the LLM model:**
+
+```bash
+cf unbind-service sentinel sentinel-llm
+cf delete-service sentinel-llm -f
+cf create-service genai-for-tanzu-platform <new-model> sentinel-llm
+cf bind-service sentinel sentinel-llm
 cf restage sentinel
 ```
-
-The app detects `GP_HOST` at startup and switches from CSV to Greenplum automatically. No code change required.
-
-### Activating Tanzu GenAI (LLM)
-
-Bind the `sentinel-llm` CF service instance. The `GenAIChatCfEnvProcessor` (java-cfenv) injects the endpoint URL and API key automatically via `VCAP_SERVICES`. The LLM mode will switch from rule-based to live narrative and `SovereigntyPulse` will show `SOVEREIGN`.
-
----
-
-## Configuration Reference
-
-### Greenplum environment variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `GP_HOST` | *(absent)* | Greenplum host. If unset, CSV fallback is active. |
-| `GP_PORT` | `5432` | Greenplum port |
-| `GP_DB` | `sentinel_dl` | Database name |
-| `GP_USER` | `sentinel_user` | Database user |
-| `GP_PASSWORD` | — | Database password |
-
-### LLM (injected by CF service binding)
-
-| VCAP path | Description |
-|---|---|
-| `vcap.services.sentinel-llm.credentials.url` | OpenAI-compatible base URL |
-| `vcap.services.sentinel-llm.credentials.api-key` | API key |
-| `vcap.services.sentinel-llm.credentials.model` | Model name (default: `gemma3-4b`) |
-
-### Risk scoring weights (`application.yml`)
-
-| Signal | Weight | Source field |
-|---|---|---|
-| USB Exfiltration | 0.30 | `usb_exfiltration_score` |
-| After-Hours Access | 0.25 | `after_hours_pacs_score` / `after_hours_network_score` |
-| Travel Risk | 0.25 | `impossible_travel_flag` |
-| Personal Risk Flag | 0.20 | `clearance_anomaly_flag` |
-
----
-
-## Design Decisions
-
-- **Two-phase AI, no tool-calling API** — Phase 1 collects all signals in Java; Phase 2 sends the evidence block as plain text to the LLM. Works with `gemma3-4b` and any chat model without function-calling support. No dependency on proprietary APIs.
-
-- **Live SSE streaming** — Each of the 7 signal tools emits an SSE event the moment it completes, via a `Consumer<String> stepCallback` threaded from the HTTP layer into `InvestigativeTools.step()`. The analyst sees cards appear in sequence rather than waiting 30–60 seconds for a batch result.
-
-- **Assessment card at top** — The LLM conclusion is the primary output; signal cards are supporting evidence. The panel scrolls to top on each new investigation so the analyst's eye lands on the Assessment placeholder first.
-
-- **Conditional DataSource** — `DataSourceConfig` only creates a `DataSource` bean when `GP_HOST` is present. The app starts cleanly without Greenplum in Phase 1. Hikari `initializationFailTimeout=-1` allows lazy pool initialization.
-
-- **5-minute cache** — `EmployeeRiskWindowIngestionService` caches the loaded dataset with a TTL to avoid 7 × Greenplum round-trips per investigation (one per signal tool call).
-
-- **Tier from percentile only** — `RiskScoringService.tierFromPercentile()` is the single authoritative formula. The frontend reads `tier` from the API response and the `[RISK_SCORE]` SSE step string; it never re-derives tier from score. This prevents the table and investigation panel from showing different values.
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Language | Java 21 |
-| Backend framework | Spring Boot 3.4, Spring AI 1.0 |
-| Frontend | React 18 (JSX, no build step required) |
-| Database | Greenplum 7.x (PostgreSQL-compatible) |
-| ML / anomaly scoring | MADlib k-means (unsupervised) |
-| LLM | Tanzu GenAI — `gemma3-4b`, OpenAI-compatible endpoint |
-| Deployment | Cloud Foundry / Tanzu Platform |
-| Data pipeline | Apache Airflow (TaskFlow API), Python 3.11, Pandas, PyArrow |
-| Reference dataset | Kaggle Insider Threat Dataset (22 columns, 118,614 rows) |
-
----
-
-## Hard Constraints
-
-- No mock data — all data logic references the Kaggle Insider Threat Dataset schema (LDAP, Logon, Device, File, Email tables).
-- No cloud LLM endpoints — Tanzu GenAI only. `spring.ai.openai.*` is configured to point at the local VCF 9 endpoint.
-- No Spring Data JPA mapped to H2 or PostgreSQL directly — Greenplum with PXF for federated queries.
-- No hardcoded model names — model is read from `application.yml` via `vcap.services.sentinel-llm.credentials.model`.
-- No synchronous blocking in agent reasoning — `InvestigativeAgent.investigate()` runs on `Schedulers.boundedElastic()`.
