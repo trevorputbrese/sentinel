@@ -10,7 +10,9 @@ import java.util.Map;
  * <h3>Gold layer path</h3>
  * {@code score} = {@code anomalyScore} from {@code EmployeeRiskWindow} (MADlib output).
  * {@code percentile} and {@code tier} are read directly from the Gold record.
- * The Rs formula is <em>not</em> recomputed.
+ * {@code department} is carried through from the latest HRIS enrichment applied
+ * by {@code EmployeeRiskWindowIngestionService}. The Rs formula is <em>not</em>
+ * recomputed.
  *
  * <h3>CSV fallback path</h3>
  * {@code score} = Rs = Σ(w_a · A_i) from {@link com.sentinel.service.RiskScoringService}.
@@ -26,7 +28,7 @@ public record RiskScore(
 
         // ── Identity (frontend reads userId and department) ───────────────────
         String userId,           // employeeId from EmployeeRiskWindow
-        String department,       // empty string for Gold records (not in Gold schema)
+        String department,       // CSV column or HRIS enrichment for Gold records
 
         // ── Score (frontend reads score) ──────────────────────────────────────
         double score,            // anomalyScore (Gold) or Rs (CSV)

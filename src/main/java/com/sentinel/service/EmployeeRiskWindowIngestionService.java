@@ -20,6 +20,7 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -33,7 +34,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * <h3>Greenplum path</h3>
  * Queries the most recent {@code window_end_date} partition only. Records are
  * pre-scored by the MADlib k-means pipeline — anomaly scores are read directly,
- * not recomputed in the application.
+ * not recomputed in the application. Because the Gold feature table does not
+ * carry analyst-facing HR metadata, the query enriches each Gold record with
+ * the latest HRIS row from {@code insider_threat_silver.sv_hris}, mapping
+ * {@code role_title -> position}.
  *
  * <h3>CSV fallback path</h3>
  * Maps the 22-column Kaggle dataset to {@link EmployeeRiskWindow} on a
@@ -54,6 +58,12 @@ public class EmployeeRiskWindowIngestionService {
 
     @Value("${sentinel.data.gold-table:employee_risk_features}")
     private String goldTable;
+
+    @Value("${sentinel.data.silver-schema:insider_threat_silver}")
+    private String silverSchema;
+
+    @Value("${sentinel.data.hris-table:sv_hris}")
+    private String hrisTable;
 
     private static final long CACHE_TTL_MS = 5 * 60 * 1000L; // 5 minutes
 
@@ -116,22 +126,44 @@ public class EmployeeRiskWindowIngestionService {
 
     private List<EmployeeRiskWindow> loadFromGreenplumInternal() {
         String sql = String.format("""
-                SELECT * FROM %s.%s
+                WITH latest_hris AS (
+                    SELECT employee_id, department, role_title, start_date
+                    FROM (
+                        SELECT
+                            employee_id,
+                            department,
+                            role_title,
+                            start_date,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY employee_id
+                                ORDER BY event_timestamp DESC, ingested_at DESC
+                            ) AS rn
+                        FROM %s.%s
+                    ) ranked_hris
+                    WHERE rn = 1
+                )
+                SELECT
+                    e.*,
+                    COALESCE(h.department, '') AS employee_department,
+                    COALESCE(h.role_title, '') AS employee_position,
+                    h.start_date               AS employee_start_date
+                FROM %s.%s e
+                LEFT JOIN latest_hris h USING (employee_id)
                 WHERE window_end_date = (
                     SELECT MAX(window_end_date) FROM %s.%s
                 )
                 ORDER BY anomaly_score DESC
-                """, goldSchema, goldTable, goldSchema, goldTable);
+                """, silverSchema, hrisTable, goldSchema, goldTable, goldSchema, goldTable);
 
         List<EmployeeRiskWindow> results = jdbcTemplate.query(sql, (rs, rowNum) ->
                 new EmployeeRiskWindow(
                         rs.getString("employee_id"),
                         rs.getDate("window_end_date").toLocalDate(),
                         rs.getDate("window_start_date").toLocalDate(),
-                        "",    // department — not in Gold table
-                        "",    // position   — not in Gold table
-                        0.0,   // seniorityYears — not in Gold table
-                        false, // contractor — not in Gold table
+                        trimToEmpty(rs.getString("employee_department")),
+                        trimToEmpty(rs.getString("employee_position")),
+                        yearsBetween(rs.getDate("employee_start_date"), rs.getDate("window_end_date")),
+                        false, // contractor is unavailable in Gold + HRIS path
                         rs.getDouble("anomaly_score"),
                         rs.getDouble("anomaly_percentile"),
                         rs.getString("anomaly_tier"),
@@ -287,5 +319,17 @@ public class EmployeeRiskWindowIngestionService {
                 return 0;
             }
         }
+    }
+
+    private String trimToEmpty(@Nullable String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private double yearsBetween(@Nullable java.sql.Date startDate, @Nullable java.sql.Date endDate) {
+        if (startDate == null || endDate == null) return 0.0;
+        LocalDate start = startDate.toLocalDate();
+        LocalDate end = endDate.toLocalDate();
+        if (start.isAfter(end)) return 0.0;
+        return ChronoUnit.DAYS.between(start, end) / 365.25;
     }
 }

@@ -41,8 +41,9 @@ Sentinel demonstrates three capabilities working together:
 ┌────────────────────────────────┴─────────────────────────────────────┐
 │           Data Layer                                                 │
 │                                                                      │
-│   Greenplum Gold  (active when GP_HOST is set)                       │
+│   Greenplum Gold + HRIS Enrichment (active when GP_HOST is set)      │
 │     insider_threat_gold.employee_risk_features                       │
+│     JOIN insider_threat_silver.sv_hris for department / role title   │
 │     MADlib k-means output: anomaly_score · percentile · cluster_id  │
 │     500 employees · 7-day rolling windows · 5 clusters              │
 │                                                                      │
@@ -100,7 +101,11 @@ The Greenplum Gold layer is produced by an Airflow pipeline with a Bronze → Si
 - **Silver** — Identity resolution: all source-native identifiers (`badge_id`, `machine_id`, `email_address`) are mapped to a common `employee_id` spine. One Greenplum table per domain. Daily grain. Full lineage on every row.
 - **Gold** — Cross-domain feature derivation and MADlib anomaly scoring. Grain: `employee_id + window_end_date` (7-day rolling window). 13 derived features per employee per window. MADlib k-means (k=5) trains on normalized feature vectors; distance from assigned centroid = anomaly score.
 
-The app reads only from the Gold table. Bronze and Silver are pipeline concerns.
+The app reads the Gold feature table for risk signals and joins the latest
+`insider_threat_silver.sv_hris` row for analyst-facing profile fields such as
+department and job title. This keeps the investigation panel and risk table
+aligned with the TDI pipeline's authoritative HR metadata while leaving anomaly
+scoring fully sourced from Gold.
 
 **Tier derivation** (single formula in `RiskScoringService.tierFromPercentile()`):
 
@@ -201,6 +206,8 @@ Bind the `sentinel-llm` CF service instance. The `GenAIChatCfEnvProcessor` (java
 - **Conditional DataSource** — `DataSourceConfig` only creates a `DataSource` bean when `GP_HOST` is present. The app starts cleanly without Greenplum in Phase 1. Hikari `initializationFailTimeout=-1` allows lazy pool initialization.
 
 - **5-minute cache** — `EmployeeRiskWindowIngestionService` caches the loaded dataset with a TTL to avoid 7 × Greenplum round-trips per investigation (one per signal tool call).
+
+- **Gold + latest HRIS join for profile fields** — `employee_risk_features` does not contain department or title, so the app enriches each latest-window Gold row with the most recent `sv_hris` row per employee. `role_title` is mapped into the UI-facing `position` field. This is why the investigation `Profile` card and the risk table can display HR context without duplicating scoring logic.
 
 - **Tier from percentile only** — `RiskScoringService.tierFromPercentile()` is the single authoritative formula. The frontend reads `tier` from the API response and the `[RISK_SCORE]` SSE step string; it never re-derives tier from score. This prevents the table and investigation panel from showing different values.
 

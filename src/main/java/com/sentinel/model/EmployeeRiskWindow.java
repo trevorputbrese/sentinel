@@ -16,6 +16,12 @@ import java.time.LocalDate;
  * code when this record originates from the Gold layer. The Rs formula is retained
  * only for the CSV fallback path ({@code modelRunId = "csv-fallback-v1"}).
  *
+ * <p><b>Profile enrichment:</b> when records originate from Greenplum, the app
+ * enriches Gold feature rows with the latest {@code insider_threat_silver.sv_hris}
+ * row so analyst-facing fields such as {@code department} and {@code position}
+ * remain available to the React investigation panel. {@code position} is mapped
+ * from the HRIS {@code role_title} column. {@code contractor} is still CSV-only.
+ *
  * <h3>Signal groups</h3>
  * <ul>
  *   <li><b>PACS</b>: {@link #badgeSwipesOutlier}, {@link #afterHoursPacsScore}</li>
@@ -34,7 +40,7 @@ public record EmployeeRiskWindow(
         LocalDate windowEndDate,
         LocalDate windowStartDate,
 
-        // ── HR profile (populated from CSV; empty for Gold-only records) ──────
+        // ── HR profile (CSV or Greenplum HRIS enrichment) ────────────────────
         String department,
         String position,
         double seniorityYears,

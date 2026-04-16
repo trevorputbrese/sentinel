@@ -69,6 +69,8 @@ sentinel:
   data:
     gold-schema: insider_threat_gold
     gold-table: employee_risk_features
+    silver-schema: insider_threat_silver
+    hris-table: sv_hris
     use-latest-window-only: true
     csv-fallback-enabled: true
 
