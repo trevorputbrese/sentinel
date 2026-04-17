@@ -15,8 +15,10 @@ import java.util.*;
  *
  * <h3>Gold layer path (GP_HOST set, modelRunId ≠ "csv-fallback-v1")</h3>
  * Reads {@code anomalyScore}, {@code anomalyPercentile}, and {@code anomalyTier}
- * directly from the MADlib k-means output. The Rs formula is <em>not</em>
- * recomputed — the Gold layer is the authoritative source.
+ * directly from the MADlib k-means output. Analyst-facing identity fields such
+ * as {@code department} are passed through from the enriched
+ * {@link EmployeeRiskWindow}. The Rs formula is <em>not</em> recomputed — the
+ * Gold layer is the authoritative source.
  *
  * <h3>CSV fallback path (GP_HOST absent, modelRunId = "csv-fallback-v1")</h3>
  * Retains the configurable Rs formula:
@@ -118,7 +120,7 @@ public class RiskScoringService {
         if (w.commsVolumeDelta() > 0)       factors.add("Communications Volume Spike");
 
         return new RiskScore(
-                w.employeeId(), "",
+                w.employeeId(), w.department(),
                 w.anomalyScore(), w.anomalyPercentile(), tierFromPercentile(w.anomalyPercentile()),
                 w.crossDomainAnomalyCount(), w.clusterId(),
                 Collections.unmodifiableList(factors),
@@ -153,7 +155,7 @@ public class RiskScoringService {
         String tier = rs > 0.6 ? "HIGH" : rs > 0.3 ? "MEDIUM" : "LOW";
 
         return new RiskScore(
-                w.employeeId(), "",
+                w.employeeId(), w.department(),
                 rs, 0.0, tier,
                 w.crossDomainAnomalyCount(), -1,
                 Collections.unmodifiableList(factors),

@@ -13,7 +13,7 @@
 #   [ ] VCF_AI_BASE_URL env var — point to provisioned VCF 9 Private AI GPU endpoint
 ---
 applications:
-  - name: sentinel-agentic
+  - name: sentinel-agent
     memory: 1G
     disk_quota: 1G    # 512 MB base + headroom for bundled CSV dataset files
     instances: 1
@@ -34,10 +34,11 @@ applications:
       # VCF_AI_EMBED_MODEL: nomic-embed-text
 
       # ── Greenplum / PXF ────────────────────────────────────────────────────
-      GP_HOST: gp-cdw.trvcloud.com
-      GP_PORT: "5432"
-      GP_DB: sentinel_tdi
-      GP_USER: gpadmin
+      GP_HOST: ((gp_host))
+      GP_PORT: ((gp_port))
+      GP_DB: ((gp_db))
+      GP_USER: ((gp_user))
+      GP_PASSWORD:  ((gp_password))
       # GP_PASSWORD: set via cf set-env after push
 
     services:
