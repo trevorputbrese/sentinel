@@ -42,7 +42,7 @@ applications:
       # GP_PASSWORD: set via cf set-env after push
 
     services:
-      - sentinel-llm         # GenAI llama3.2 — credentials injected via VCAP_SERVICES
+      - sentinel-llm-gpt      # GenAI llama3.2 — credentials injected via VCAP_SERVICES
       - sentinel-embeddings  # GenAI nomic-embed-text — wired via EmbeddingCfEnvPostProcessor
     # ── Phase 3 — additional marketplace bindings (when provisioned) ──────────
     #   - sentinel-greenplum   # Tanzu Data Intelligence / Greenplum service instance

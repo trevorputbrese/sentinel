@@ -50,7 +50,9 @@ spring:
         options:
           model: ${vcap.services.sentinel-llm.credentials.model:gemma3-4b}
           temperature: 0.3
-          max-tokens: 2048
+          # GPT-5.4 rejects max_tokens and requires max_completion_tokens.
+          # Local Ollama settings continue to live in application-local.yml.
+          max-completion-tokens: 2048
       embedding:
         # Embedding endpoint for similarity search (nomic-embed-text).
         # Locally overridden in application-local.yml to point at Ollama.
